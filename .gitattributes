@@ -1,0 +1,4 @@
+# Exclude legacy C# sources and vendored crates from GitHub language stats
+src/*.cs linguist-vendored
+src/*.ps1 linguist-vendored
+src-rust/vendor/** linguist-vendored

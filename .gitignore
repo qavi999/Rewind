@@ -6,6 +6,9 @@
 builds/
 bin/
 obj/
+backups/
+src-rust/target/
+src/linux/
 *.exe
 *.dll
 *.pdb

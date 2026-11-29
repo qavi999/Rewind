@@ -12,15 +12,20 @@ namespace ClipFlow {
         [DllImport("winmm.dll", CharSet = CharSet.Auto)]
         private static extern int mciSendString(string command, StringBuilder buffer, int bufferSize, IntPtr hwndCallback);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern uint GetShortPathName(string lpszLongPath, StringBuilder lpszShortPath, uint cchBuffer);
+
         private static readonly object _lock = new object();
         private static readonly Dictionary<string, byte[]> _cachedPresets = new Dictionary<string, byte[]>();
         private static SoundPlayer _activePlayer;
+        private static MemoryStream _activeStream;
         private static string _currentPreset = "Default";
         private static string _currentCustomPath = "";
         private static bool _initialized = false;
 
         public static void Configure(AppSettings settings) {
             if (settings == null) return;
+            Init();
             lock (_lock) {
                 _currentPreset = string.IsNullOrEmpty(settings.SoundPreset) ? "Default" : settings.SoundPreset;
                 _currentCustomPath = settings.CustomSoundPath ?? "";
@@ -60,7 +65,20 @@ namespace ClipFlow {
             }
         }
 
+        private static void DisposeActivePlayer() {
+            if (_activePlayer != null) {
+                try { _activePlayer.Stop(); } catch { }
+                try { _activePlayer.Dispose(); } catch { }
+                _activePlayer = null;
+            }
+            if (_activeStream != null) {
+                try { _activeStream.Dispose(); } catch { }
+                _activeStream = null;
+            }
+        }
+
         private static void ReloadActivePlayer() {
+            DisposeActivePlayer();
             try {
                 if (_currentPreset == "Custom" && !string.IsNullOrEmpty(_currentCustomPath) && File.Exists(_currentCustomPath)) {
                     string ext = Path.GetExtension(_currentCustomPath).ToLowerInvariant();
@@ -70,7 +88,6 @@ namespace ClipFlow {
                         return;
                     }
                     // For MP3/M4A, mciSendString will be used in Play()
-                    _activePlayer = null;
                     return;
                 }
 
@@ -82,12 +99,12 @@ namespace ClipFlow {
                 }
 
                 if (wavData != null) {
-                    var ms = new MemoryStream(wavData);
-                    _activePlayer = new SoundPlayer(ms);
+                    _activeStream = new MemoryStream(wavData);
+                    _activePlayer = new SoundPlayer(_activeStream);
                     _activePlayer.Load();
                 }
             } catch {
-                _activePlayer = null;
+                DisposeActivePlayer();
             }
         }
 
@@ -96,18 +113,27 @@ namespace ClipFlow {
                 try {
                     if (!_initialized) Init();
 
-                    if (_currentPreset == "Custom" && !string.IsNullOrEmpty(_currentCustomPath) && File.Exists(_currentCustomPath)) {
-                        string ext = Path.GetExtension(_currentCustomPath).ToLowerInvariant();
-                        if (ext != ".wav") {
-                            PlayFileViaMci(_currentCustomPath);
+                    string customMciPath = null;
+                    lock (_lock) {
+                        if (_currentPreset == "Custom" && !string.IsNullOrEmpty(_currentCustomPath) && File.Exists(_currentCustomPath)) {
+                            string ext = Path.GetExtension(_currentCustomPath).ToLowerInvariant();
+                            if (ext != ".wav") {
+                                customMciPath = _currentCustomPath;
+                            }
+                        }
+
+                        if (customMciPath == null) {
+                            if (_activePlayer != null) {
+                                _activePlayer.Play();
+                            } else {
+                                SystemSounds.Asterisk.Play();
+                            }
                             return;
                         }
                     }
 
-                    if (_activePlayer != null) {
-                        _activePlayer.Play();
-                    } else {
-                        SystemSounds.Asterisk.Play();
+                    if (customMciPath != null) {
+                        PlayFileViaMci(customMciPath);
                     }
                 } catch {
                     try { SystemSounds.Asterisk.Play(); } catch { }
@@ -133,11 +159,15 @@ namespace ClipFlow {
                         return;
                     }
 
-                    byte[] data;
-                    if (!_cachedPresets.TryGetValue(preset, out data)) {
-                        if (!_cachedPresets.TryGetValue("Default", out data)) {
-                            data = GenerateDefaultSound();
+                    byte[] data = null;
+                    string key = string.IsNullOrEmpty(preset) ? "Default" : preset;
+                    lock (_lock) {
+                        if (!_cachedPresets.TryGetValue(key, out data)) {
+                            _cachedPresets.TryGetValue("Default", out data);
                         }
+                    }
+                    if (data == null) {
+                        data = GenerateDefaultSound();
                     }
 
                     if (data != null) {
@@ -155,18 +185,44 @@ namespace ClipFlow {
             });
         }
 
-        private static void PlayFileViaMci(string filePath) {
+        private static string GetMciSafePath(string filePath) {
             try {
-                mciSendString("close rewind_preview", null, 0, IntPtr.Zero);
-                string openCmd = string.Format("open \"{0}\" type mpegvideo alias rewind_preview", filePath);
+                var sb = new StringBuilder(260);
+                uint len = GetShortPathName(filePath, sb, (uint)sb.Capacity);
+                if (len > sb.Capacity) {
+                    sb = new StringBuilder((int)len + 1);
+                    len = GetShortPathName(filePath, sb, (uint)sb.Capacity);
+                }
+                if (len > 0) {
+                    return sb.ToString();
+                }
+            } catch { }
+            return filePath.Replace("\"", "");
+        }
+
+        private static void PlayFileViaMci(string filePath) {
+            string alias = "rewind_sfx_" + Guid.NewGuid().ToString("N");
+            bool opened = false;
+            try {
+                string safePath = GetMciSafePath(filePath);
+                string openCmd = string.Format("open \"{0}\" type mpegvideo alias {1}", safePath, alias);
                 int res = mciSendString(openCmd, null, 0, IntPtr.Zero);
+                if (res != 0) {
+                    openCmd = string.Format("open \"{0}\" alias {1}", safePath, alias);
+                    res = mciSendString(openCmd, null, 0, IntPtr.Zero);
+                }
                 if (res == 0) {
-                    mciSendString("play rewind_preview from 0", null, 0, IntPtr.Zero);
+                    opened = true;
+                    mciSendString(string.Format("play {0} from 0 wait", alias), null, 0, IntPtr.Zero);
                 } else {
                     SystemSounds.Asterisk.Play();
                 }
             } catch {
-                SystemSounds.Asterisk.Play();
+                try { SystemSounds.Asterisk.Play(); } catch { }
+            } finally {
+                if (opened) {
+                    try { mciSendString(string.Format("close {0}", alias), null, 0, IntPtr.Zero); } catch { }
+                }
             }
         }
 

@@ -28,34 +28,54 @@ namespace ClipFlow {
                 System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
             } catch { }
 
-            bool isNewInstance;
-            _singleInstanceMutex = new Mutex(true, "Global\\Rewind_SingleInstance_App", out isNewInstance);
+            bool isNewInstance = false;
+            try {
+                _singleInstanceMutex = new Mutex(true, "Global\\Rewind_SingleInstance_App", out isNewInstance);
+            } catch {
+                // Fallback to session-local mutex if Global namespace is restricted
+                try {
+                    _singleInstanceMutex = new Mutex(true, "Local\\Rewind_SingleInstance_App", out isNewInstance);
+                } catch {
+                    isNewInstance = true;
+                }
+            }
 
             if (!isNewInstance) {
-                // Wake up running instance even if hidden in system tray
-                uint msg = NativeMethods.RegisterWindowMessage(NativeMethods.REWIND_SHOW_MESSAGE_NAME);
-                if (msg != 0) {
-                    NativeMethods.PostMessage(NativeMethods.HWND_BROADCAST, msg, IntPtr.Zero, IntPtr.Zero);
-                }
+                try {
+                    // Wake up running instance even if hidden in system tray
+                    uint msg = NativeMethods.RegisterWindowMessage(NativeMethods.REWIND_SHOW_MESSAGE_NAME);
+                    if (msg != 0) {
+                        NativeMethods.PostMessage(NativeMethods.HWND_BROADCAST, msg, IntPtr.Zero, IntPtr.Zero);
+                    }
 
-                // Also try bringing any visible window to front as fallback
-                Process current = Process.GetCurrentProcess();
-                foreach (Process p in Process.GetProcessesByName(current.ProcessName)) {
-                    if (p.Id != current.Id && p.MainWindowHandle != IntPtr.Zero) {
-                        ShowWindow(p.MainWindowHandle, SW_RESTORE);
-                        SetForegroundWindow(p.MainWindowHandle);
-                        break;
+                    // Also try bringing any visible window to front as fallback
+                    using (Process current = Process.GetCurrentProcess()) {
+                        foreach (Process p in Process.GetProcessesByName(current.ProcessName)) {
+                            using (p) {
+                                if (p.Id != current.Id && p.MainWindowHandle != IntPtr.Zero) {
+                                    ShowWindow(p.MainWindowHandle, SW_RESTORE);
+                                    SetForegroundWindow(p.MainWindowHandle);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } catch { } finally {
+                    if (_singleInstanceMutex != null) {
+                        try { _singleInstanceMutex.Dispose(); } catch { }
+                        _singleInstanceMutex = null;
                     }
                 }
                 return;
             }
 
+            BufferEngine engine = null;
             try {
                 var app = new System.Windows.Application();
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
                 var settings = AppSettings.Load();
-                var engine = new BufferEngine(settings);
+                engine = new BufferEngine(settings);
                 var mainWindow = new MainWindow(settings, engine);
 
                 bool startMinimized = settings.StartMinimized;
@@ -87,9 +107,15 @@ namespace ClipFlow {
                     MessageBoxImage.Error
                 );
             } finally {
+                if (engine != null) {
+                    try { engine.Dispose(); } catch { }
+                }
                 if (_singleInstanceMutex != null) {
-                    _singleInstanceMutex.ReleaseMutex();
-                    _singleInstanceMutex.Dispose();
+                    if (isNewInstance) {
+                        try { _singleInstanceMutex.ReleaseMutex(); } catch { }
+                    }
+                    try { _singleInstanceMutex.Dispose(); } catch { }
+                    _singleInstanceMutex = null;
                 }
             }
         }

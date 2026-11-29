@@ -21,6 +21,7 @@ namespace ClipFlow {
         public string SidebarStatusActive { get; set; }
         public string SidebarStatusPaused { get; set; }
         public string SidebarInfoFormat { get; set; }
+        public string StatusActiveFormat { get; set; }
 
         // Clips View
         public string ClipsTitle { get; set; }
@@ -29,6 +30,9 @@ namespace ClipFlow {
         public string ClipsPlay { get; set; }
         public string ClipsDelete { get; set; }
         public string ClipsCopyPath { get; set; }
+        public string ClipsSearchPlaceholder { get; set; }
+        public string ClipsSavingStatus { get; set; }
+        public string ClipsSavingBtn { get; set; }
 
         // Video Settings
         public string VideoScreenTitle { get; set; }
@@ -89,13 +93,18 @@ namespace ClipFlow {
         public string HotkeySecondaryKeySub { get; set; }
         public string HotkeySecondaryDurationTitle { get; set; }
         public string HotkeySecondaryDurationSub { get; set; }
+        public string HotkeyRegisterErrorTitle { get; set; }
+        public string HotkeyRegisterErrorFormat { get; set; }
 
         // Storage Management
         public string StorageTitle { get; set; }
         public string StorageSub { get; set; }
         public string StorageLimitToggle { get; set; }
+        public string StorageMaxSizeSub { get; set; }
         public string StorageAgeTitle { get; set; }
         public string StorageAgeSub { get; set; }
+        public string StorageDisabled { get; set; }
+        public string StorageDaysFormat { get; set; }
 
         // Trimmer
         public string ClipsTrimBtn { get; set; }
@@ -103,6 +112,7 @@ namespace ClipFlow {
         public string TrimStartLabel { get; set; }
         public string TrimEndLabel { get; set; }
         public string TrimSaveBtn { get; set; }
+        public string TrimProcessing { get; set; }
         public string TrimCancelBtn { get; set; }
         public string TrimInvalidStart { get; set; }
         public string TrimInvalidEnd { get; set; }
@@ -116,10 +126,16 @@ namespace ClipFlow {
         public string SystemAutostartSub { get; set; }
         public string SystemStartMinTitle { get; set; }
         public string SystemStartMinSub { get; set; }
+        public string SystemDesktopShortcutTitle { get; set; }
+        public string SystemDesktopShortcutSub { get; set; }
+        public string SystemStartMenuShortcutTitle { get; set; }
+        public string SystemStartMenuShortcutSub { get; set; }
         public string SystemHudTitle { get; set; }
         public string SystemHudSub { get; set; }
         public string SystemThemeTitle { get; set; }
         public string SystemThemeSub { get; set; }
+        public string ThemeDark { get; set; }
+        public string ThemeLight { get; set; }
 
         // About Settings
         public string AboutVersionTitle { get; set; }
@@ -194,28 +210,32 @@ namespace ClipFlow {
         static AppLocalization() {
             // 1. Polski
             _dict["pl"] = new UiStrings {
-                NavClips = "🎬  Moje powtórki",
-                NavVideo = "📹  Wideo i bufor",
-                NavAudio = "🎧  Dźwięk i mikser",
-                NavHotkeys = "⌨️  Skróty klawiszowe",
-                NavSystem = "⚙️  Ustawienia",
-                NavAbout = "ℹ️  O programie",
+                NavClips = "Moje powtórki",
+                NavVideo = "Wideo i bufor",
+                NavAudio = "Dźwięk i mikser",
+                NavHotkeys = "Skróty klawiszowe",
+                NavSystem = "Ustawienia",
+                NavAbout = "O programie",
 
                 HeroHotkeyPrefix = "SKRÓT: ",
                 HeroTitleFormat = "Zapisz ostatnie {0} sekund",
                 HeroSubtitle = "Wciśnij klawisz skrótu w dowolnej grze lub na pulpicie. Nagrywanie z dźwiękiem działa w tle.",
-                HeroButton = "⚡  Zapisz klip teraz",
+                HeroButton = "Zapisz klip teraz",
 
-                SidebarStatusActive = "Bufor aktywny (NVENC)",
+                SidebarStatusActive = "Bufor aktywny",
                 SidebarStatusPaused = "Bufor wstrzymany",
                 SidebarInfoFormat = "Skrót: [{0}] • Bufor: {1}s",
+                StatusActiveFormat = "Bufor aktywny ({0})",
 
                 ClipsTitle = "Zapisane powtórki",
-                ClipsOpenFolder = "📁  Otwórz folder z klipami",
+                ClipsOpenFolder = "Otwórz folder z klipami",
                 ClipsEmpty = "Brak nagranych klipów. Wciśnij {0} podczas gry, aby zapisać powtórkę.",
-                ClipsPlay = "▶ Odtwórz",
-                ClipsDelete = "🗑 Usuń",
-                ClipsCopyPath = "📋 Kopiuj ścieżkę",
+                ClipsPlay = "Odtwórz",
+                ClipsDelete = "Usuń",
+                ClipsCopyPath = "Kopiuj ścieżkę",
+                ClipsSearchPlaceholder = "Szukaj klipów...",
+                ClipsSavingStatus = "Zapisywanie powtórki ({0}s)...",
+                ClipsSavingBtn = "Zapisywanie...",
 
                 VideoScreenTitle = "Monitor do przechwytywania",
                 VideoScreenSub = "Wybierz ekran, z którego rejestrowane są powtórki.",
@@ -223,8 +243,8 @@ namespace ClipFlow {
                 ScreenPrimaryBadge = "Główny",
                 ScreenPrimaryDefault = "Główny monitor systemowy",
 
-                VideoBufferTitle = "Aktywny bufor w pamięci",
-                VideoBufferSub = "Ciągłe nagrywanie w RAM. Po wciśnięciu skrótu powtórka zapisuje się natychmiast.",
+                VideoBufferTitle = "Aktywny bufor w tle",
+                VideoBufferSub = "Ciągły bufor kołowy działający w tle. Po wciśnięciu skrótu powtórka zapisuje się natychmiast.",
                 VideoDurationTitle = "Długość powtórki (bufor)",
                 VideoDurationSub = "Czas rejestrowany wstecz przy zapisie powtórki.",
                 VideoFpsTitle = "Płynność nagrania (FPS)",
@@ -252,8 +272,8 @@ namespace ClipFlow {
                 AudioPlaySoundTitle = "Dźwięk potwierdzenia zapisu",
                 AudioPlaySoundSub = "Krótki sygnał audio potwierdzający przechwycenie powtórki.",
                 AudioPresetTitle = "Wybór profilu dźwiękowego",
-                AudioPresetSub = "Proceduralne efekty dźwiękowe generowane w pamięci RAM.",
-                AudioTestBtn = "▶ Testuj dźwięk",
+                AudioPresetSub = "Wbudowane efekty dźwiękowe potwierdzające zapis powtórki.",
+                AudioTestBtn = "Testuj dźwięk",
                 AudioCustomTitle = "Własny plik audio",
                 AudioCustomSub = "Wybierz własny plik .wav lub .mp3 do odtworzenia po zapisie klipu.",
                 AudioCustomBtn = "Wybierz plik...",
@@ -274,18 +294,24 @@ namespace ClipFlow {
                 HotkeySecondaryKeySub = "Wybierz skrót klawiszowy dla długiej powtórki.",
                 HotkeySecondaryDurationTitle = "Długość drugiej powtórki",
                 HotkeySecondaryDurationSub = "Czas bufora w sekundach dla drugiego skrótu klawiszowego.",
+                HotkeyRegisterErrorTitle = "Rewind - Skrót klawiszowy",
+                HotkeyRegisterErrorFormat = "Nie udało się zarejestrować skrótu {0}. Może być już używany przez inną aplikację.",
 
                 StorageTitle = "Zarządzanie miejscem na dysku",
                 StorageSub = "Automatyczne pilnowanie wolnej przestrzeni na dysku z powtórkami.",
                 StorageLimitToggle = "Ogranicz rozmiar folderu powtórek",
+                StorageMaxSizeSub = "Maksymalny łączny rozmiar folderu z powtórkami.",
                 StorageAgeTitle = "Automatyczne usuwanie starych klipów",
                 StorageAgeSub = "Usuwaj powtórki starsze niż określona liczba dni.",
+                StorageDisabled = "Wyłączone",
+                StorageDaysFormat = "{0} dni",
 
-                ClipsTrimBtn = "✂️ Przytnij",
+                ClipsTrimBtn = "Przytnij",
                 TrimDialogTitle = "Szybkie przycinanie klipu",
                 TrimStartLabel = "Początek (sekundy):",
                 TrimEndLabel = "Koniec (sekundy):",
-                TrimSaveBtn = "⚡ Zapisz przycięty klip",
+                TrimSaveBtn = "Zapisz przycięty klip",
+                TrimProcessing = "Przycinanie...",
                 TrimCancelBtn = "Anuluj",
                 TrimInvalidStart = "Nieprawidłowy czas początku (musi być >= 0).",
                 TrimInvalidEnd = "Czas końca musi być większy niż czas początku.",
@@ -298,29 +324,35 @@ namespace ClipFlow {
                 SystemAutostartSub = "Automatyczne uruchamianie przy starcie komputera.",
                 SystemStartMinTitle = "Uruchamiaj zminimalizowany",
                 SystemStartMinSub = "Start programu bez otwierania okna, bezpośrednio w zasobniku.",
+                SystemDesktopShortcutTitle = "Skrót na Pulpicie",
+                SystemDesktopShortcutSub = "Utwórz lub usuń skrót Rewind na Pulpicie systemu Windows.",
+                SystemStartMenuShortcutTitle = "Skrót w Menu Start",
+                SystemStartMenuShortcutSub = "Dodaj Rewind do Menu Start oraz wyszukiwarki Windows.",
                 SystemHudTitle = "Powiadomienie HUD po zapisie",
                 SystemHudSub = "Dyskretny baner po zapisaniu powtórki z szybkim dostępem do pliku.",
                 SystemThemeTitle = "Motyw interfejsu (Ciemny / Jasny)",
-                SystemThemeSub = "Przełącz między głębokim ciemnym a czystym jasnym stylem.",
+                SystemThemeSub = "Przełącz między ciemnym a jasnym stylem interfejsu.",
+                ThemeDark = "Ciemny",
+                ThemeLight = "Jasny",
 
                 AboutVersionTitle = "Wersja aplikacji",
-                AboutVersionSub = "Samodzielny plik all-in-one bez żadnych zewnętrznych zależności.",
+                AboutVersionSub = "Samodzielny plik all-in-one bez zewnętrznych zależności.",
                 AboutGpuTitle = "Koder graficzny GPU",
-                AboutGpuSub = "Natywny akcelerator sprzętowy h264_nvenc z zerowym opóźnieniem.",
+                AboutGpuSub = "Automatyczne wykrywanie enkodera: NVENC, AMD AMF, Intel QSV lub x264.",
                 AboutAudioTitle = "Silnik audio",
                 AboutAudioSub = "WASAPI Loopback 48kHz Stereo + mikser mikrofonowy w czasie rzeczywistym.",
                 AboutFootprintTitle = "Narzut zasobów na system",
-                AboutFootprintSub = "Zminimalizowana praca procesora oraz pamięci RAM podczas grania.",
+                AboutFootprintSub = "Niskie zużycie procesora i pamięci dzięki sprzętowemu kodowaniu wideo.",
 
                 TrayHeader = "Rewind v0.2",
-                TrayBufferActive = "    ● Bufor aktywny (NVENC)",
-                TrayBufferPaused = "    ○ Bufor wstrzymany",
-                TraySaveClip = "⚡  Zapisz powtórkę",
-                TrayOpenFolder = "📁  Otwórz folder z klipami",
+                TrayBufferActive = "Bufor aktywny",
+                TrayBufferPaused = "Bufor wstrzymany",
+                TraySaveClip = "Zapisz powtórkę",
+                TrayOpenFolder = "Otwórz folder z klipami",
                 TrayPauseBuffer = "Wstrzymaj bufor",
                 TrayResumeBuffer = "Wznów bufor",
-                TraySettings = "⚙️  Ustawienia Rewind",
-                TrayExit = "❌  Wyjdź z programu",
+                TraySettings = "Ustawienia Rewind",
+                TrayExit = "Wyjdź z programu",
 
                 HudTitleFormat = "Zapisano klip ({0}s)",
                 HudSubtitle = "Powtórka gotowa w folderze klipów.",
@@ -342,10 +374,10 @@ namespace ClipFlow {
                 SectionHeaderSystemSub = "Tryb zaawansowany, personalizacja wyglądu, powiadomienia HUD oraz autostart.",
 
                 VideoGpuTitle = "Sprzętowa akceleracja kodowania",
-                VideoGpuSub = "Koder GPU odciąża procesor CPU do < 0.5%, gwarantując zero spadków FPS w grach.",
+                VideoGpuSub = "Sprzętowy koder GPU odciąża procesor podczas nagrywania rozgrywki.",
                 HotkeyGlobalTitle = "Tryb globalnego nasłuchu",
                 HotkeyGlobalSub = "Skrót jest rejestrowany na poziomie systemu Windows za pośrednictwem RegisterHotKey.",
-                HotkeyBadgeText = "✓ Działa w każdej grze pełnoekranowej",
+                HotkeyBadgeText = "Działa w każdej grze pełnoekranowej",
                 SystemBufferActivityTitle = "Aktywność bufora w tle",
                 SystemBufferActivitySub = "Możesz tymczasowo zatrzymać koder wideo, gdy nie planujesz zapisywać żadnych powtórek.",
 
@@ -357,7 +389,7 @@ namespace ClipFlow {
                 SoundPresetCustom = "Własny plik",
                 SoundCustomEmpty = "Brak wybranego pliku",
 
-                ToastClipSaved = "🎬 Klip został pomyślnie zapisany!",
+                ToastClipSaved = "Klip został pomyślnie zapisany!",
                 ToastPlayNow = "Odtwórz teraz",
                 TooltipLightMode = "Przełącz na tryb jasny",
                 TooltipDarkMode = "Przełącz na tryb ciemny",
@@ -368,28 +400,32 @@ namespace ClipFlow {
 
             // 2. English
             _dict["en"] = new UiStrings {
-                NavClips = "🎬  My Replays",
-                NavVideo = "📹  Video & Buffer",
-                NavAudio = "🎧  Audio & Mixer",
-                NavHotkeys = "⌨️  Hotkeys",
-                NavSystem = "⚙️  Settings",
-                NavAbout = "ℹ️  About Rewind",
+                NavClips = "My Replays",
+                NavVideo = "Video & Buffer",
+                NavAudio = "Audio & Mixer",
+                NavHotkeys = "Hotkeys",
+                NavSystem = "Settings",
+                NavAbout = "About Rewind",
 
                 HeroHotkeyPrefix = "HOTKEY: ",
                 HeroTitleFormat = "Save last {0} seconds",
-                HeroSubtitle = "Press the hotkey in any game or desktop. High-speed in-memory recording runs silently in the background.",
-                HeroButton = "⚡  Save Clip Now",
+                HeroSubtitle = "Press the hotkey in any game or desktop. Background capture runs continuously.",
+                HeroButton = "Save Clip Now",
 
-                SidebarStatusActive = "Buffer active (NVENC)",
+                SidebarStatusActive = "Buffer active",
                 SidebarStatusPaused = "Buffer paused",
                 SidebarInfoFormat = "Hotkey: [{0}] • Buffer: {1}s",
+                StatusActiveFormat = "Buffer active ({0})",
 
                 ClipsTitle = "Saved Replays",
-                ClipsOpenFolder = "📁  Open Clips Folder",
+                ClipsOpenFolder = "Open Clips Folder",
                 ClipsEmpty = "No clips recorded yet. Press {0} during gameplay to capture a replay.",
-                ClipsPlay = "▶ Play",
-                ClipsDelete = "🗑 Delete",
-                ClipsCopyPath = "📋 Copy Path",
+                ClipsPlay = "Play",
+                ClipsDelete = "Delete",
+                ClipsCopyPath = "Copy Path",
+                ClipsSearchPlaceholder = "Filter clips...",
+                ClipsSavingStatus = "Saving replay ({0}s)...",
+                ClipsSavingBtn = "Saving...",
 
                 VideoScreenTitle = "Display to Capture",
                 VideoScreenSub = "Select which monitor to record gameplay replays from.",
@@ -397,8 +433,8 @@ namespace ClipFlow {
                 ScreenPrimaryBadge = "Primary",
                 ScreenPrimaryDefault = "Primary System Display",
 
-                VideoBufferTitle = "Active in-memory buffer",
-                VideoBufferSub = "Continuous circular recording in RAM. Clips save instantly upon hotkey press.",
+                VideoBufferTitle = "Active background buffer",
+                VideoBufferSub = "Continuous rolling buffer in the background. Clips save immediately on hotkey press.",
                 VideoDurationTitle = "Replay buffer duration",
                 VideoDurationSub = "Time window captured retrospectively when triggering clip.",
                 VideoFpsTitle = "Capture Framerate (FPS)",
@@ -426,8 +462,8 @@ namespace ClipFlow {
                 AudioPlaySoundTitle = "Capture confirmation sound",
                 AudioPlaySoundSub = "Short acoustic cue confirming a replay has been saved.",
                 AudioPresetTitle = "Sound effect preset",
-                AudioPresetSub = "Procedural sound effects synthesized in memory with zero disk delay.",
-                AudioTestBtn = "▶ Test Sound",
+                AudioPresetSub = "Built-in sound presets played when a replay is saved.",
+                AudioTestBtn = "Test Sound",
                 AudioCustomTitle = "Custom audio file",
                 AudioCustomSub = "Select your own .wav or .mp3 file to play when saving clips.",
                 AudioCustomBtn = "Select file...",
@@ -448,18 +484,24 @@ namespace ClipFlow {
                 HotkeySecondaryKeySub = "Choose the hotkey for saving a longer replay.",
                 HotkeySecondaryDurationTitle = "Secondary Replay Duration",
                 HotkeySecondaryDurationSub = "Buffer duration in seconds for the secondary hotkey.",
+                HotkeyRegisterErrorTitle = "Rewind - Hotkey",
+                HotkeyRegisterErrorFormat = "Could not register hotkey {0}. It may already be in use by another application.",
 
                 StorageTitle = "Storage Manager",
                 StorageSub = "Automatically manage disk space for saved replays.",
                 StorageLimitToggle = "Limit Replays Folder Size",
+                StorageMaxSizeSub = "Maximum total size of the replays folder.",
                 StorageAgeTitle = "Auto-delete Old Clips",
                 StorageAgeSub = "Delete replays older than a specified number of days.",
+                StorageDisabled = "Disabled",
+                StorageDaysFormat = "{0} days",
 
-                ClipsTrimBtn = "✂️ Trim",
+                ClipsTrimBtn = "Trim",
                 TrimDialogTitle = "Quick Clip Trimmer",
                 TrimStartLabel = "Start (seconds):",
                 TrimEndLabel = "End (seconds):",
-                TrimSaveBtn = "⚡ Save Trimmed Clip",
+                TrimSaveBtn = "Save Trimmed Clip",
+                TrimProcessing = "Trimming...",
                 TrimCancelBtn = "Cancel",
                 TrimInvalidStart = "Invalid start time (must be >= 0).",
                 TrimInvalidEnd = "End time must be greater than start time.",
@@ -472,29 +514,35 @@ namespace ClipFlow {
                 SystemAutostartSub = "Automatically launch Rewind on system boot.",
                 SystemStartMinTitle = "Start minimized",
                 SystemStartMinSub = "Launch silently directly into the system tray without opening window.",
+                SystemDesktopShortcutTitle = "Desktop shortcut",
+                SystemDesktopShortcutSub = "Create or remove the Rewind shortcut on your Windows Desktop.",
+                SystemStartMenuShortcutTitle = "Start Menu shortcut",
+                SystemStartMenuShortcutSub = "Add Rewind to the Start Menu and Windows Search.",
                 SystemHudTitle = "HUD overlay notification",
                 SystemHudSub = "Non-activating discreet toast banner displayed upon saving clips.",
                 SystemThemeTitle = "Interface Theme (Dark / Light)",
-                SystemThemeSub = "Switch between pitch-black and clean light visual modes.",
+                SystemThemeSub = "Switch between dark and light interface styles.",
+                ThemeDark = "Dark",
+                ThemeLight = "Light",
 
                 AboutVersionTitle = "Application Version",
                 AboutVersionSub = "Self-contained standalone executable with zero external dependencies.",
                 AboutGpuTitle = "Hardware GPU Encoder",
-                AboutGpuSub = "Native zero-latency hardware acceleration via h264_nvenc.",
+                AboutGpuSub = "Auto-detected hardware encoder: NVENC, AMD AMF, Intel QSV, or x264.",
                 AboutAudioTitle = "Audio Engine",
                 AboutAudioSub = "WASAPI Studio 48kHz Stereo Loopback with real-time mic mixer.",
                 AboutFootprintTitle = "System Resource Overhead",
-                AboutFootprintSub = "Ultra-low CPU overhead (<0.5%) and fixed ~80 MB RAM ceiling.",
+                AboutFootprintSub = "Low CPU and memory usage powered by hardware video encoding.",
 
                 TrayHeader = "Rewind v0.2",
-                TrayBufferActive = "    ● Buffer active (NVENC)",
-                TrayBufferPaused = "    ○ Buffer paused",
-                TraySaveClip = "⚡  Save Replay",
-                TrayOpenFolder = "📁  Open Clips Folder",
+                TrayBufferActive = "Buffer active",
+                TrayBufferPaused = "Buffer paused",
+                TraySaveClip = "Save Replay",
+                TrayOpenFolder = "Open Clips Folder",
                 TrayPauseBuffer = "Pause Buffer",
                 TrayResumeBuffer = "Resume Buffer",
-                TraySettings = "⚙️  Rewind Settings",
-                TrayExit = "❌  Exit Rewind",
+                TraySettings = "Rewind Settings",
+                TrayExit = "Exit Rewind",
 
                 HudTitleFormat = "Clip Saved ({0}s)",
                 HudSubtitle = "Replay is ready in your clips folder.",
@@ -516,10 +564,10 @@ namespace ClipFlow {
                 SectionHeaderSystemSub = "Advanced mode, theme appearance, gaming HUD toast, and Windows autostart.",
 
                 VideoGpuTitle = "Hardware-accelerated encoding",
-                VideoGpuSub = "GPU encoder offloads the CPU to < 0.5%, ensuring zero in-game FPS drops.",
+                VideoGpuSub = "Hardware GPU encoding offloads the CPU during gameplay capture.",
                 HotkeyGlobalTitle = "Global hook mode",
                 HotkeyGlobalSub = "Shortcut is registered system-wide across all full-screen applications.",
-                HotkeyBadgeText = "✓ Active in all fullscreen games",
+                HotkeyBadgeText = "Active in all fullscreen games",
                 SystemBufferActivityTitle = "Background buffer state",
                 SystemBufferActivitySub = "Temporarily pause video capture when you do not intend to record clips.",
 
@@ -531,7 +579,7 @@ namespace ClipFlow {
                 SoundPresetCustom = "Custom file",
                 SoundCustomEmpty = "No file selected",
 
-                ToastClipSaved = "🎬 Replay clip saved successfully!",
+                ToastClipSaved = "Replay clip saved successfully!",
                 ToastPlayNow = "Play now",
                 TooltipLightMode = "Switch to Light Mode",
                 TooltipDarkMode = "Switch to Dark Mode",
@@ -542,28 +590,32 @@ namespace ClipFlow {
 
             // 3. Deutsch
             _dict["de"] = new UiStrings {
-                NavClips = "🎬  Meine Replays",
-                NavVideo = "📹  Video & Puffer",
-                NavAudio = "🎧  Audio & Mixer",
-                NavHotkeys = "⌨️  Tastenkombinationen",
-                NavSystem = "⚙️  Einstellungen",
-                NavAbout = "ℹ️  Über Rewind",
+                NavClips = "Meine Replays",
+                NavVideo = "Video & Puffer",
+                NavAudio = "Audio & Mixer",
+                NavHotkeys = "Tastenkombinationen",
+                NavSystem = "Einstellungen",
+                NavAbout = "Über Rewind",
 
                 HeroHotkeyPrefix = "TASTE: ",
                 HeroTitleFormat = "Letzte {0} Sekunden speichern",
                 HeroSubtitle = "Drücken Sie die Tastenkombination im Spiel. Die Aufnahme läuft geräuschlos im Hintergrund.",
-                HeroButton = "⚡  Clip jetzt speichern",
+                HeroButton = "Clip jetzt speichern",
 
-                SidebarStatusActive = "Puffer aktiv (NVENC)",
+                SidebarStatusActive = "Puffer aktiv",
                 SidebarStatusPaused = "Puffer pausiert",
                 SidebarInfoFormat = "Taste: [{0}] • Puffer: {1}s",
+                StatusActiveFormat = "Puffer aktiv ({0})",
 
                 ClipsTitle = "Gespeicherte Replays",
-                ClipsOpenFolder = "📁  Ordner öffnen",
+                ClipsOpenFolder = "Ordner öffnen",
                 ClipsEmpty = "Noch keine Clips vorhanden. Drücken Sie {0} im Spiel.",
-                ClipsPlay = "▶ Abspielen",
-                ClipsDelete = "🗑 Löschen",
-                ClipsCopyPath = "📋 Pfad kopieren",
+                ClipsPlay = "Abspielen",
+                ClipsDelete = "Löschen",
+                ClipsCopyPath = "Pfad kopieren",
+                ClipsSearchPlaceholder = "Clips filtern...",
+                ClipsSavingStatus = "Replay wird gespeichert ({0}s)...",
+                ClipsSavingBtn = "Speichert...",
 
                 VideoScreenTitle = "Aufzunehmender Bildschirm",
                 VideoScreenSub = "Wählen Sie den Monitor für Spielaufnahmen aus.",
@@ -571,8 +623,8 @@ namespace ClipFlow {
                 ScreenPrimaryBadge = "Haupt",
                 ScreenPrimaryDefault = "Primärer Systembildschirm",
 
-                VideoBufferTitle = "Aktiver Speicherpuffer",
-                VideoBufferSub = "Kontinuierliche Aufzeichnung im RAM ohne Festplattenverschleiß.",
+                VideoBufferTitle = "Aktiver Hintergrundpuffer",
+                VideoBufferSub = "Kontinuierlicher Ringpuffer im Hintergrund. Clips werden per Hotkey sofort gespeichert.",
                 VideoDurationTitle = "Pufferdauer (Replay)",
                 VideoDurationSub = "Rückwirkend aufgenommene Zeitdauer beim Speichern.",
                 VideoFpsTitle = "Bildwiederholrate (FPS)",
@@ -600,8 +652,8 @@ namespace ClipFlow {
                 AudioPlaySoundTitle = "Bestätigungston beim Speichern",
                 AudioPlaySoundSub = "Kurzer Ton zur Bestätigung der Clip-Aufnahme.",
                 AudioPresetTitle = "Soundeffekt-Profil",
-                AudioPresetSub = "Prozedural im RAM erzeugte Klangeffekte ohne Verzögerung.",
-                AudioTestBtn = "▶ Ton testen",
+                AudioPresetSub = "Integrierte Soundeffekte zur Bestätigung gespeicherter Clips.",
+                AudioTestBtn = "Ton testen",
                 AudioCustomTitle = "Eigene Audiodatei",
                 AudioCustomSub = "Wählen Sie eine .wav- oder .mp3-Datei aus.",
                 AudioCustomBtn = "Datei wählen...",
@@ -611,6 +663,8 @@ namespace ClipFlow {
                 AudioMicVolSub = "Echtzeit-Mikrofonaufnahme neben dem Spielton.",
                 AudioMicDeviceTitle = "Mikrofon-Gerät",
                 AudioMicDeviceSub = "Wählen Sie das aufzunehmende Mikrofon.",
+                AudioSeparateTracksTitle = "Getrennte Audiospuren (Multi-Track)",
+                AudioSeparateTracksSub = "Spielton und Mikrofon auf separaten Spuren in der MP4-Datei speichern.",
 
                 HotkeyTitle = "Tastenkombination zum Speichern",
                 HotkeySub = "Globaler Hotkey funktioniert in allen Vollbildspielen.",
@@ -620,18 +674,24 @@ namespace ClipFlow {
                 HotkeySecondaryKeySub = "Wähle die Tastenkombination für die lange Wiederholung.",
                 HotkeySecondaryDurationTitle = "Dauer der zweiten Wiederholung",
                 HotkeySecondaryDurationSub = "Pufferzeit in Sekunden für den zweiten Hotkey.",
+                HotkeyRegisterErrorTitle = "Rewind - Hotkey",
+                HotkeyRegisterErrorFormat = "Hotkey {0} konnte nicht registriert werden. Möglicherweise wird er bereits von einer anderen Anwendung verwendet.",
 
                 StorageTitle = "Speicherplatzverwaltung",
                 StorageSub = "Automatisches Verwalten des Speicherplatzes für Clips.",
                 StorageLimitToggle = "Ordnergröße für Clips begrenzen",
+                StorageMaxSizeSub = "Maximale Gesamtgröße des Replay-Ordners.",
                 StorageAgeTitle = "Alte Clips automatisch löschen",
                 StorageAgeSub = "Clips löschen, die älter als eine bestimmte Anzahl Tage sind.",
+                StorageDisabled = "Deaktiviert",
+                StorageDaysFormat = "{0} Tage",
 
-                ClipsTrimBtn = "✂️ Zuschneiden",
+                ClipsTrimBtn = "Zuschneiden",
                 TrimDialogTitle = "Clip schnell zuschneiden",
                 TrimStartLabel = "Start (Sekunden):",
                 TrimEndLabel = "Ende (Sekunden):",
-                TrimSaveBtn = "⚡ Zugeschnittenen Clip speichern",
+                TrimSaveBtn = "Zugeschnittenen Clip speichern",
+                TrimProcessing = "Wird zugeschnitten...",
                 TrimCancelBtn = "Abbrechen",
                 TrimInvalidStart = "Ungültige Startzeit (muss >= 0 sein).",
                 TrimInvalidEnd = "Die Endzeit muss größer als die Startzeit sein.",
@@ -644,29 +704,35 @@ namespace ClipFlow {
                 SystemAutostartSub = "Rewind beim Hochfahren des Computers automatisch starten.",
                 SystemStartMinTitle = "Minimiert starten",
                 SystemStartMinSub = "Direkt im Infobereich starten ohne Fenster zu öffnen.",
+                SystemDesktopShortcutTitle = "Desktop-Verknüpfung",
+                SystemDesktopShortcutSub = "Rewind-Verknüpfung auf dem Windows-Desktop erstellen oder entfernen.",
+                SystemStartMenuShortcutTitle = "Startmenü-Verknüpfung",
+                SystemStartMenuShortcutSub = "Rewind zum Startmenü und zur Windows-Suche hinzufügen.",
                 SystemHudTitle = "HUD-Benachrichtigung",
                 SystemHudSub = "Dezentes Overlay nach dem Speichern eines Clips.",
                 SystemThemeTitle = "Design (Dunkel / Hell)",
                 SystemThemeSub = "Umschalten zwischen dunklem und hellem Modus.",
+                ThemeDark = "Dunkel",
+                ThemeLight = "Hell",
 
                 AboutVersionTitle = "Anwendungsversion",
                 AboutVersionSub = "Eigenständige All-in-One-Anwendung ohne externe Abhängigkeiten.",
                 AboutGpuTitle = "GPU-Hardware-Encoder",
-                AboutGpuSub = "Natives h264_nvenc mit minimaler Latenz.",
+                AboutGpuSub = "Automatisch erkannter Encoder: NVENC, AMD AMF, Intel QSV oder x264.",
                 AboutAudioTitle = "Audiosystem",
                 AboutAudioSub = "WASAPI 48kHz Stereo Loopback mit Echtzeit-Mischer.",
                 AboutFootprintTitle = "Ressourcenverbrauch",
-                AboutFootprintSub = "Minimale CPU-Auslastung (<0.5%) und feste ~80 MB RAM-Nutzung.",
+                AboutFootprintSub = "Geringe CPU- und Speicherauslastung dank Hardware-Videocodierung.",
 
                 TrayHeader = "Rewind v0.2",
-                TrayBufferActive = "    ● Puffer aktiv (NVENC)",
-                TrayBufferPaused = "    ○ Puffer pausiert",
-                TraySaveClip = "⚡  Replay speichern",
-                TrayOpenFolder = "📁  Ordner öffnen",
+                TrayBufferActive = "Puffer aktiv",
+                TrayBufferPaused = "Puffer pausiert",
+                TraySaveClip = "Replay speichern",
+                TrayOpenFolder = "Ordner öffnen",
                 TrayPauseBuffer = "Puffer pausieren",
                 TrayResumeBuffer = "Puffer fortsetzen",
-                TraySettings = "⚙️  Rewind Einstellungen",
-                TrayExit = "❌  Beenden",
+                TraySettings = "Rewind Einstellungen",
+                TrayExit = "Beenden",
 
                 HudTitleFormat = "Clip gespeichert ({0}s)",
                 HudSubtitle = "Replay im Ordner verfügbar.",
@@ -688,10 +754,10 @@ namespace ClipFlow {
                 SectionHeaderSystemSub = "Erscheinungsbild, HUD-Overlay und Windows-Autostart anpassen.",
 
                 VideoGpuTitle = "Hardwarebeschleunigte Codierung",
-                VideoGpuSub = "Der GPU-Encoder entlastet die CPU auf < 0.5% für ruckelfreies Gaming.",
+                VideoGpuSub = "Der GPU-Encoder entlastet die CPU während der Spielaufnahme.",
                 HotkeyGlobalTitle = "Globaler Tastatur-Hook",
                 HotkeyGlobalSub = "Der Hotkey ist systemweit in allen Vollbildanwendungen registriert.",
-                HotkeyBadgeText = "✓ Funktioniert in allen Vollbildspielen",
+                HotkeyBadgeText = "Funktioniert in allen Vollbildspielen",
                 SystemBufferActivityTitle = "Puffer-Hintergrundaktivität",
                 SystemBufferActivitySub = "Pausieren Sie den Video-Encoder, wenn keine Aufnahmen benötigt werden.",
 
@@ -703,7 +769,7 @@ namespace ClipFlow {
                 SoundPresetCustom = "Eigene Datei",
                 SoundCustomEmpty = "Keine Datei ausgewählt",
 
-                ToastClipSaved = "🎬 Clip erfolgreich gespeichert!",
+                ToastClipSaved = "Clip erfolgreich gespeichert!",
                 ToastPlayNow = "Jetzt abspielen",
                 TooltipLightMode = "Zu hellem Modus wechseln",
                 TooltipDarkMode = "Zu dunklem Modus wechseln",
@@ -714,28 +780,32 @@ namespace ClipFlow {
 
             // 4. Español
             _dict["es"] = new UiStrings {
-                NavClips = "🎬  Mis Repeticiones",
-                NavVideo = "📹  Vídeo y Búfer",
-                NavAudio = "🎧  Audio y Mezclador",
-                NavHotkeys = "⌨️  Atajos de Teclado",
-                NavSystem = "⚙️  Ajustes",
-                NavAbout = "ℹ️  Acerca de Rewind",
+                NavClips = "Mis Repeticiones",
+                NavVideo = "Vídeo y Búfer",
+                NavAudio = "Audio y Mezclador",
+                NavHotkeys = "Atajos de Teclado",
+                NavSystem = "Ajustes",
+                NavAbout = "Acerca de Rewind",
 
                 HeroHotkeyPrefix = "ATAJO: ",
                 HeroTitleFormat = "Guardar últimos {0} segundos",
-                HeroSubtitle = "Presiona el atajo en cualquier juego o escritorio. Grabación en memoria activa en segundo plano.",
-                HeroButton = "⚡  Guardar clip ahora",
+                HeroSubtitle = "Presiona el atajo en cualquier juego o escritorio. La captura en segundo plano funciona de forma continua.",
+                HeroButton = "Guardar clip ahora",
 
-                SidebarStatusActive = "Búfer activo (NVENC)",
+                SidebarStatusActive = "Búfer activo",
                 SidebarStatusPaused = "Búfer en pausa",
                 SidebarInfoFormat = "Atajo: [{0}] • Búfer: {1}s",
+                StatusActiveFormat = "Búfer activo ({0})",
 
                 ClipsTitle = "Repeticiones Guardadas",
-                ClipsOpenFolder = "📁  Abrir carpeta de clips",
+                ClipsOpenFolder = "Abrir carpeta de clips",
                 ClipsEmpty = "Aún no hay clips guardados. Presiona {0} en el juego.",
-                ClipsPlay = "▶ Reproducir",
-                ClipsDelete = "🗑 Eliminar",
-                ClipsCopyPath = "📋 Copiar ruta",
+                ClipsPlay = "Reproducir",
+                ClipsDelete = "Eliminar",
+                ClipsCopyPath = "Copiar ruta",
+                ClipsSearchPlaceholder = "Filtrar clips...",
+                ClipsSavingStatus = "Guardando repetición ({0}s)...",
+                ClipsSavingBtn = "Guardando...",
 
                 VideoScreenTitle = "Pantalla para capturar",
                 VideoScreenSub = "Selecciona qué monitor grabar en partidas.",
@@ -743,8 +813,8 @@ namespace ClipFlow {
                 ScreenPrimaryBadge = "Principal",
                 ScreenPrimaryDefault = "Pantalla principal del sistema",
 
-                VideoBufferTitle = "Búfer activo en memoria",
-                VideoBufferSub = "Grabación circular en RAM. Los clips se guardan al instante.",
+                VideoBufferTitle = "Búfer activo en segundo plano",
+                VideoBufferSub = "Búfer circular continuo en segundo plano. Los clips se guardan al instante con el atajo.",
                 VideoDurationTitle = "Duración de la repetición",
                 VideoDurationSub = "Tiempo capturado hacia atrás al pulsar el atajo.",
                 VideoFpsTitle = "Fotogramas por segundo (FPS)",
@@ -772,8 +842,8 @@ namespace ClipFlow {
                 AudioPlaySoundTitle = "Sonido de confirmación",
                 AudioPlaySoundSub = "Señal de audio que confirma la captura del clip.",
                 AudioPresetTitle = "Perfil de efecto de sonido",
-                AudioPresetSub = "Efectos sintetizados en RAM con latencia cero.",
-                AudioTestBtn = "▶ Probar sonido",
+                AudioPresetSub = "Efectos de sonido integrados al guardar una repetición.",
+                AudioTestBtn = "Probar sonido",
                 AudioCustomTitle = "Archivo de audio personalizado",
                 AudioCustomSub = "Selecciona un archivo .wav o .mp3 propio.",
                 AudioCustomBtn = "Seleccionar archivo...",
@@ -783,6 +853,8 @@ namespace ClipFlow {
                 AudioMicVolSub = "Entrada de micrófono en tiempo real.",
                 AudioMicDeviceTitle = "Dispositivo de micrófono",
                 AudioMicDeviceSub = "Elige el micrófono que deseas capturar.",
+                AudioSeparateTracksTitle = "Pistas de audio separadas (Multi-pista)",
+                AudioSeparateTracksSub = "Graba el sonido del juego y el micrófono en pistas independientes en el archivo MP4.",
 
                 HotkeyTitle = "Atajo para guardar repetición",
                 HotkeySub = "Atajo global activo en todos los juegos a pantalla completa.",
@@ -792,18 +864,24 @@ namespace ClipFlow {
                 HotkeySecondaryKeySub = "Selecciona la tecla de acceso rápido para repeticiones largas.",
                 HotkeySecondaryDurationTitle = "Duración de repetición secundaria",
                 HotkeySecondaryDurationSub = "Tiempo de búfer en segundos para el atajo secundario.",
+                HotkeyRegisterErrorTitle = "Rewind - Atajo",
+                HotkeyRegisterErrorFormat = "No se pudo registrar el atajo {0}. Puede que ya esté en uso por otra aplicación.",
 
                 StorageTitle = "Gestión de almacenamiento",
                 StorageSub = "Control automático del espacio en disco para repeticiones.",
                 StorageLimitToggle = "Limitar tamaño de la carpeta de clips",
+                StorageMaxSizeSub = "Tamaño total máximo de la carpeta de clips.",
                 StorageAgeTitle = "Eliminar clips antiguos",
                 StorageAgeSub = "Eliminar repeticiones anteriores al número de días indicado.",
+                StorageDisabled = "Desactivado",
+                StorageDaysFormat = "{0} días",
 
-                ClipsTrimBtn = "✂️ Recortar",
+                ClipsTrimBtn = "Recortar",
                 TrimDialogTitle = "Recorte rápido de clip",
                 TrimStartLabel = "Inicio (segundos):",
                 TrimEndLabel = "Fin (segundos):",
-                TrimSaveBtn = "⚡ Guardar clip recortado",
+                TrimSaveBtn = "Guardar clip recortado",
+                TrimProcessing = "Recortando...",
                 TrimCancelBtn = "Cancelar",
                 TrimInvalidStart = "Hora de inicio no válida (debe ser >= 0).",
                 TrimInvalidEnd = "La hora de finalización debe ser posterior a la de inicio.",
@@ -816,29 +894,35 @@ namespace ClipFlow {
                 SystemAutostartSub = "Iniciar Rewind automáticamente al encender el PC.",
                 SystemStartMinTitle = "Iniciar minimizado",
                 SystemStartMinSub = "Iniciar directamente en la bandeja sin abrir la ventana.",
+                SystemDesktopShortcutTitle = "Acceso directo en Escritorio",
+                SystemDesktopShortcutSub = "Crear o eliminar el acceso directo de Rewind en el Escritorio.",
+                SystemStartMenuShortcutTitle = "Acceso en Menú Inicio",
+                SystemStartMenuShortcutSub = "Añadir Rewind al Menú Inicio y la búsqueda de Windows.",
                 SystemHudTitle = "Notificación HUD en pantalla",
                 SystemHudSub = "Aviso discreto sin robar foco al guardar un clip.",
                 SystemThemeTitle = "Tema visual (Oscuro / Claro)",
-                SystemThemeSub = "Cambiar entre modo oscuro profundo y modo claro limpio.",
+                SystemThemeSub = "Cambiar entre modo oscuro y modo claro.",
+                ThemeDark = "Oscuro",
+                ThemeLight = "Claro",
 
                 AboutVersionTitle = "Versión de la aplicación",
                 AboutVersionSub = "Archivo único independiente sin dependencias externas.",
                 AboutGpuTitle = "Codificador GPU por hardware",
-                AboutGpuSub = "Aceleración nativa h264_nvenc con latencia cero.",
+                AboutGpuSub = "Codificador detectado automáticamente: NVENC, AMD AMF, Intel QSV o x264.",
                 AboutAudioTitle = "Motor de audio",
                 AboutAudioSub = "WASAPI 48kHz Estéreo con mezclador en tiempo real.",
                 AboutFootprintTitle = "Consumo de recursos",
-                AboutFootprintSub = "Uso mínimo de CPU (<0.5%) y memoria RAM fija en ~80 MB.",
+                AboutFootprintSub = "Bajo uso de CPU y memoria gracias a la codificación por hardware.",
 
                 TrayHeader = "Rewind v0.2",
-                TrayBufferActive = "    ● Búfer activo (NVENC)",
-                TrayBufferPaused = "    ○ Búfer en pausa",
-                TraySaveClip = "⚡  Guardar repetición",
-                TrayOpenFolder = "📁  Abrir carpeta de clips",
+                TrayBufferActive = "Búfer activo",
+                TrayBufferPaused = "Búfer en pausa",
+                TraySaveClip = "Guardar repetición",
+                TrayOpenFolder = "Abrir carpeta de clips",
                 TrayPauseBuffer = "Pausar búfer",
                 TrayResumeBuffer = "Reanudar búfer",
-                TraySettings = "⚙️  Ajustes de Rewind",
-                TrayExit = "❌  Salir",
+                TraySettings = "Ajustes de Rewind",
+                TrayExit = "Salir",
 
                 HudTitleFormat = "Clip guardado ({0}s)",
                 HudSubtitle = "Repetición lista en la carpeta de clips.",
@@ -860,10 +944,10 @@ namespace ClipFlow {
                 SectionHeaderSystemSub = "Personaliza el tema, aviso HUD e inicio automático con Windows.",
 
                 VideoGpuTitle = "Aceleración de codificación por hardware",
-                VideoGpuSub = "El codificador GPU reduce la carga de CPU a < 0.5% sin caídas de FPS.",
+                VideoGpuSub = "El codificador GPU reduce la carga de la CPU durante la grabación.",
                 HotkeyGlobalTitle = "Modo de captura global",
                 HotkeyGlobalSub = "El atajo está registrado a nivel del sistema para todos los juegos.",
-                HotkeyBadgeText = "✓ Funciona en cualquier juego a pantalla completa",
+                HotkeyBadgeText = "Funciona en cualquier juego a pantalla completa",
                 SystemBufferActivityTitle = "Actividad del búfer en segundo plano",
                 SystemBufferActivitySub = "Pausa temporalmente el codificador de vídeo cuando no desees grabar.",
 
@@ -875,7 +959,7 @@ namespace ClipFlow {
                 SoundPresetCustom = "Archivo propio",
                 SoundCustomEmpty = "Ningún archivo seleccionado",
 
-                ToastClipSaved = "🎬 ¡Clip guardado con éxito!",
+                ToastClipSaved = "¡Clip guardado con éxito!",
                 ToastPlayNow = "Reproducir ahora",
                 TooltipLightMode = "Cambiar a modo claro",
                 TooltipDarkMode = "Cambiar a modo oscuro",
@@ -886,28 +970,32 @@ namespace ClipFlow {
 
             // 5. Français
             _dict["fr"] = new UiStrings {
-                NavClips = "🎬  Mes Rediffusions",
-                NavVideo = "📹  Vidéo & Mémoire",
-                NavAudio = "🎧  Audio & Mixeur",
-                NavHotkeys = "⌨️  Raccourcis",
-                NavSystem = "⚙️  Paramètres",
-                NavAbout = "ℹ️  À propos de Rewind",
+                NavClips = "Mes Rediffusions",
+                NavVideo = "Vidéo & Mémoire",
+                NavAudio = "Audio & Mixeur",
+                NavHotkeys = "Raccourcis",
+                NavSystem = "Paramètres",
+                NavAbout = "À propos de Rewind",
 
                 HeroHotkeyPrefix = "RACCOURCI : ",
                 HeroTitleFormat = "Sauvegarder les {0} dernières secondes",
-                HeroSubtitle = "Appuyez sur le raccourci dans n'importe quel jeu. Enregistrement en mémoire actif en arrière-plan.",
-                HeroButton = "⚡  Sauvegarder le clip",
+                HeroSubtitle = "Appuyez sur le raccourci dans n'importe quel jeu. La capture tourne en continu en arrière-plan.",
+                HeroButton = "Sauvegarder le clip",
 
-                SidebarStatusActive = "Mémoire active (NVENC)",
+                SidebarStatusActive = "Mémoire active",
                 SidebarStatusPaused = "Mémoire en pause",
                 SidebarInfoFormat = "Raccourci : [{0}] • Mémoire : {1}s",
+                StatusActiveFormat = "Mémoire active ({0})",
 
                 ClipsTitle = "Rediffusions Enregistrées",
-                ClipsOpenFolder = "📁  Ouvrir le dossier",
+                ClipsOpenFolder = "Ouvrir le dossier",
                 ClipsEmpty = "Aucun clip enregistré pour le moment. Appuyez sur {0} en jeu.",
-                ClipsPlay = "▶ Lire",
-                ClipsDelete = "🗑 Supprimer",
-                ClipsCopyPath = "📋 Copier le chemin",
+                ClipsPlay = "Lire",
+                ClipsDelete = "Supprimer",
+                ClipsCopyPath = "Copier le chemin",
+                ClipsSearchPlaceholder = "Filtrer les clips...",
+                ClipsSavingStatus = "Enregistrement ({0}s)...",
+                ClipsSavingBtn = "Enregistrement...",
 
                 VideoScreenTitle = "Écran à capturer",
                 VideoScreenSub = "Sélectionnez le moniteur à enregistrer pour les replays.",
@@ -915,8 +1003,8 @@ namespace ClipFlow {
                 ScreenPrimaryBadge = "Principal",
                 ScreenPrimaryDefault = "Écran principal du système",
 
-                VideoBufferTitle = "Mémoire tampon active",
-                VideoBufferSub = "Enregistrement circulaire en RAM sans usure du disque.",
+                VideoBufferTitle = "Tampon actif en arrière-plan",
+                VideoBufferSub = "Tampon circulaire continu en arrière-plan. Les clips sont enregistrés dès l'appui sur le raccourci.",
                 VideoDurationTitle = "Durée de rediffusion",
                 VideoDurationSub = "Période enregistrée rétrospectivement lors de la capture.",
                 VideoFpsTitle = "Images par seconde (FPS)",
@@ -944,8 +1032,8 @@ namespace ClipFlow {
                 AudioPlaySoundTitle = "Son de confirmation",
                 AudioPlaySoundSub = "Bip audio confirmant la capture du clip.",
                 AudioPresetTitle = "Profil d'effet sonore",
-                AudioPresetSub = "Effets procéduraux en mémoire sans latence disque.",
-                AudioTestBtn = "▶ Tester le son",
+                AudioPresetSub = "Effets sonores intégrés joués lors de l'enregistrement d'un clip.",
+                AudioTestBtn = "Tester le son",
                 AudioCustomTitle = "Fichier audio personnalisé",
                 AudioCustomSub = "Sélectionnez un fichier .wav ou .mp3 de votre choix.",
                 AudioCustomBtn = "Choisir un fichier...",
@@ -955,6 +1043,8 @@ namespace ClipFlow {
                 AudioMicVolSub = "Enregistrement vocal en temps réel.",
                 AudioMicDeviceTitle = "Périphérique microphone",
                 AudioMicDeviceSub = "Sélectionnez le micro à capturer.",
+                AudioSeparateTracksTitle = "Pistes audio séparées (Multi-piste)",
+                AudioSeparateTracksSub = "Enregistrer le son du jeu et le micro sur des pistes séparées dans le fichier MP4.",
 
                 HotkeyTitle = "Raccourci de capture",
                 HotkeySub = "Raccourci global fonctionnant dans tous les jeux plein écran.",
@@ -964,18 +1054,24 @@ namespace ClipFlow {
                 HotkeySecondaryKeySub = "Choisissez la touche pour les longs replays.",
                 HotkeySecondaryDurationTitle = "Durée du replay secondaire",
                 HotkeySecondaryDurationSub = "Durée du tampon en secondes pour le raccourci secondaire.",
+                HotkeyRegisterErrorTitle = "Rewind - Raccourci",
+                HotkeyRegisterErrorFormat = "Impossible d'enregistrer le raccourci {0}. Il est peut-être déjà utilisé par une autre application.",
 
                 StorageTitle = "Gestion de l'espace disque",
                 StorageSub = "Surveillance automatique de l'espace disque des clips.",
                 StorageLimitToggle = "Limiter la taille du dossier de clips",
+                StorageMaxSizeSub = "Taille totale maximale du dossier de clips.",
                 StorageAgeTitle = "Suppression automatique des anciens clips",
                 StorageAgeSub = "Supprimer les clips plus anciens qu'un nombre de jours défini.",
+                StorageDisabled = "Désactivé",
+                StorageDaysFormat = "{0} jours",
 
-                ClipsTrimBtn = "✂️ Découper",
+                ClipsTrimBtn = "Découper",
                 TrimDialogTitle = "Découpage rapide de clip",
                 TrimStartLabel = "Début (secondes) :",
                 TrimEndLabel = "Fin (secondes) :",
-                TrimSaveBtn = "⚡ Sauvegarder le clip découpé",
+                TrimSaveBtn = "Sauvegarder le clip découpé",
+                TrimProcessing = "Découpage...",
                 TrimCancelBtn = "Annuler",
                 TrimInvalidStart = "Heure de début non valide (doit être >= 0).",
                 TrimInvalidEnd = "L'heure de fin doit être supérieure à l'heure de début.",
@@ -988,29 +1084,35 @@ namespace ClipFlow {
                 SystemAutostartSub = "Lancer Rewind automatiquement au démarrage du PC.",
                 SystemStartMinTitle = "Démarrer réduit",
                 SystemStartMinSub = "Lancer directement dans la barre des tâches sans ouvrir la fenêtre.",
+                SystemDesktopShortcutTitle = "Raccourci sur le Bureau",
+                SystemDesktopShortcutSub = "Créer ou supprimer le raccourci Rewind sur le Bureau Windows.",
+                SystemStartMenuShortcutTitle = "Raccourci Menu Démarrer",
+                SystemStartMenuShortcutSub = "Ajouter Rewind au Menu Démarrer et à la recherche Windows.",
                 SystemHudTitle = "Notification HUD à l'écran",
                 SystemHudSub = "Bannière discrète sans perte de focus lors de la sauvegarde.",
                 SystemThemeTitle = "Thème visuel (Sombre / Clair)",
                 SystemThemeSub = "Basculer entre le mode sombre et le mode clair.",
+                ThemeDark = "Sombre",
+                ThemeLight = "Clair",
 
                 AboutVersionTitle = "Version de l'application",
                 AboutVersionSub = "Fichier exécutable all-in-one sans dépendances externes.",
                 AboutGpuTitle = "Encodeur matériel GPU",
-                AboutGpuSub = "Accélération matérielle h264_nvenc à latence zéro.",
+                AboutGpuSub = "Encodeur détecté automatiquement : NVENC, AMD AMF, Intel QSV ou x264.",
                 AboutAudioTitle = "Moteur audio",
                 AboutAudioSub = "WASAPI 48kHz Stéréo avec mixeur en temps réel.",
                 AboutFootprintTitle = "Consommation système",
-                AboutFootprintSub = "Charge CPU minimale (<0.5%) et RAM plafonnée à ~80 Mo.",
+                AboutFootprintSub = "Faible utilisation CPU et mémoire grâce à l'encodage matériel.",
 
                 TrayHeader = "Rewind v0.2",
-                TrayBufferActive = "    ● Mémoire active (NVENC)",
-                TrayBufferPaused = "    ○ Mémoire en pause",
-                TraySaveClip = "⚡  Sauvegarder le clip",
-                TrayOpenFolder = "📁  Ouvrir le dossier",
+                TrayBufferActive = "Mémoire active",
+                TrayBufferPaused = "Mémoire en pause",
+                TraySaveClip = "Sauvegarder le clip",
+                TrayOpenFolder = "Ouvrir le dossier",
                 TrayPauseBuffer = "Mettre en pause",
                 TrayResumeBuffer = "Reprendre la mémoire",
-                TraySettings = "⚙️  Paramètres de Rewind",
-                TrayExit = "❌  Quitter",
+                TraySettings = "Paramètres de Rewind",
+                TrayExit = "Quitter",
 
                 HudTitleFormat = "Clip sauvegardé ({0}s)",
                 HudSubtitle = "Rediffusion disponible dans le dossier.",
@@ -1032,10 +1134,10 @@ namespace ClipFlow {
                 SectionHeaderSystemSub = "Personnalisez le thème, l'overlay HUD et le démarrage avec Windows.",
 
                 VideoGpuTitle = "Accélération matérielle de l'encodage",
-                VideoGpuSub = "L'encodeur GPU soulage le processeur à < 0.5% sans perte de FPS.",
+                VideoGpuSub = "L'encodeur GPU allège la charge du processeur pendant la capture.",
                 HotkeyGlobalTitle = "Mode de capture global",
                 HotkeyGlobalSub = "Le raccourci est enregistré au niveau du système pour tous les jeux.",
-                HotkeyBadgeText = "✓ Fonctionne dans tous les jeux plein écran",
+                HotkeyBadgeText = "Fonctionne dans tous les jeux plein écran",
                 SystemBufferActivityTitle = "Activité du tampon en arrière-plan",
                 SystemBufferActivitySub = "Mettez en pause l'encodeur vidéo lorsque vous n'enregistrez pas.",
 
@@ -1047,7 +1149,7 @@ namespace ClipFlow {
                 SoundPresetCustom = "Fichier personnalisé",
                 SoundCustomEmpty = "Aucun fichier sélectionné",
 
-                ToastClipSaved = "🎬 Clip sauvegardé avec succès !",
+                ToastClipSaved = "Clip sauvegardé avec succès !",
                 ToastPlayNow = "Lire maintenant",
                 TooltipLightMode = "Passer au thème clair",
                 TooltipDarkMode = "Passer au thème sombre",
@@ -1058,28 +1160,32 @@ namespace ClipFlow {
 
             // 6. Українська
             _dict["ua"] = new UiStrings {
-                NavClips = "🎬  Мої повтори",
-                NavVideo = "📹  Відео та буфер",
-                NavAudio = "🎧  Аудіо та мікшер",
-                NavHotkeys = "⌨️  Гарячі клавіші",
-                NavSystem = "⚙️  Налаштування",
-                NavAbout = "ℹ️  Про програму",
+                NavClips = "Мої повтори",
+                NavVideo = "Відео та буфер",
+                NavAudio = "Аудіо та мікшер",
+                NavHotkeys = "Гарячі клавіші",
+                NavSystem = "Налаштування",
+                NavAbout = "Про програму",
 
                 HeroHotkeyPrefix = "СКОРОЧЕННЯ: ",
                 HeroTitleFormat = "Зберегти останні {0} секунд",
                 HeroSubtitle = "Натисніть гарячу клавішу в будь-якій грі або на робочому столі. Запис зі звуком працює у фоні.",
-                HeroButton = "⚡  Зберегти кліп зараз",
+                HeroButton = "Зберегти кліп зараз",
 
-                SidebarStatusActive = "Буфер активний (NVENC)",
+                SidebarStatusActive = "Буфер активний",
                 SidebarStatusPaused = "Буфер призупинено",
                 SidebarInfoFormat = "Клавіша: [{0}] • Буфер: {1}с",
+                StatusActiveFormat = "Буфер активний ({0})",
 
                 ClipsTitle = "Збережені повтори",
-                ClipsOpenFolder = "📁  Відкрити папку з кліпами",
+                ClipsOpenFolder = "Відкрити папку з кліпами",
                 ClipsEmpty = "Ще немає збережених кліпів. Натисніть {0} під час гри.",
-                ClipsPlay = "▶ Відтворити",
-                ClipsDelete = "🗑 Видалити",
-                ClipsCopyPath = "📋 Копіювати шлях",
+                ClipsPlay = "Відтворити",
+                ClipsDelete = "Видалити",
+                ClipsCopyPath = "Копіювати шлях",
+                ClipsSearchPlaceholder = "Фільтр кліпів...",
+                ClipsSavingStatus = "Збереження повтору ({0}с)...",
+                ClipsSavingBtn = "Збереження...",
 
                 VideoScreenTitle = "Екран для захоплення",
                 VideoScreenSub = "Оберіть монітор для запису ігрових повторів.",
@@ -1087,8 +1193,8 @@ namespace ClipFlow {
                 ScreenPrimaryBadge = "Основний",
                 ScreenPrimaryDefault = "Головний системний монітор",
 
-                VideoBufferTitle = "Активний буфер у пам'яті",
-                VideoBufferSub = "Безперервний круговий запис у RAM без зношування SSD.",
+                VideoBufferTitle = "Активний буфер у фоні",
+                VideoBufferSub = "Безперервний кільцевий буфер у фоні. Кліпи миттєво зберігаються за гарячою клавішею.",
                 VideoDurationTitle = "Тривалість повтору (буфер)",
                 VideoDurationSub = "Час, що записується назад при збереженні кліпу.",
                 VideoFpsTitle = "Частота кадрів (FPS)",
@@ -1116,8 +1222,8 @@ namespace ClipFlow {
                 AudioPlaySoundTitle = "Звук підтвердження запису",
                 AudioPlaySoundSub = "Короткий звуковий сигнал підтвердження збереження.",
                 AudioPresetTitle = "Вибір звукового профілю",
-                AudioPresetSub = "Процедурні звукові ефекти, створені в оперативній пам'яті.",
-                AudioTestBtn = "▶ Тестувати звук",
+                AudioPresetSub = "Вбудовані звукові ефекти підтвердження збереження кліпу.",
+                AudioTestBtn = "Тестувати звук",
                 AudioCustomTitle = "Власний аудіофайл",
                 AudioCustomSub = "Оберіть власний файл .wav або .mp3.",
                 AudioCustomBtn = "Обрати файл...",
@@ -1127,6 +1233,8 @@ namespace ClipFlow {
                 AudioMicVolSub = "Запис вашого голосу в реальному часі.",
                 AudioMicDeviceTitle = "Пристрій мікрофона",
                 AudioMicDeviceSub = "Оберіть мікрофон для запису.",
+                AudioSeparateTracksTitle = "Окремі аудіодоріжки (Multi-track)",
+                AudioSeparateTracksSub = "Записувати звук гри та мікрофон на окремих доріжках у файлі MP4.",
 
                 HotkeyTitle = "Гаряча клавіша збереження",
                 HotkeySub = "Глобальна комбінація клавіш для всіх повноекранних ігор.",
@@ -1136,18 +1244,24 @@ namespace ClipFlow {
                 HotkeySecondaryKeySub = "Оберіть комбінацію клавіш для тривалого повтору.",
                 HotkeySecondaryDurationTitle = "Тривалість другого повтору",
                 HotkeySecondaryDurationSub = "Час буфера в секундах для другого скорочення.",
+                HotkeyRegisterErrorTitle = "Rewind - Гаряча клавіша",
+                HotkeyRegisterErrorFormat = "Не вдалося зареєструвати клавішу {0}. Можливо, вона вже використовується іншою програмою.",
 
                 StorageTitle = "Керування пам'яттю диска",
                 StorageSub = "Автоматичний контроль вільного простору на диску з кліпами.",
                 StorageLimitToggle = "Обмежити розмір папки кліпів",
+                StorageMaxSizeSub = "Максимальний загальний розмір папки з кліпами.",
                 StorageAgeTitle = "Автоматичне видалення старих кліпів",
                 StorageAgeSub = "Видаляти кліпи старіші за вказану кількість днів.",
+                StorageDisabled = "Вимкнено",
+                StorageDaysFormat = "{0} дн.",
 
-                ClipsTrimBtn = "✂️ Обрізати",
+                ClipsTrimBtn = "Обрізати",
                 TrimDialogTitle = "Швидке обрізання кліпу",
                 TrimStartLabel = "Початок (секунди):",
                 TrimEndLabel = "Кінець (секунди):",
-                TrimSaveBtn = "⚡ Зберегти обрізаний кліп",
+                TrimSaveBtn = "Зберегти обрізаний кліп",
+                TrimProcessing = "Обрізання...",
                 TrimCancelBtn = "Скасувати",
                 TrimInvalidStart = "Неприпустимий час початку (має бути >= 0).",
                 TrimInvalidEnd = "Час завершення має бути більшим за час початку.",
@@ -1160,29 +1274,35 @@ namespace ClipFlow {
                 SystemAutostartSub = "Автоматичний запуск програми при старті ПК.",
                 SystemStartMinTitle = "Запускати згорнутим",
                 SystemStartMinSub = "Старт програми у треї без відкриття головного вікна.",
+                SystemDesktopShortcutTitle = "Ярлик на Робочому столі",
+                SystemDesktopShortcutSub = "Створити або видалити ярлик Rewind на Робочому столі Windows.",
+                SystemStartMenuShortcutTitle = "Ярлик у Меню Пуск",
+                SystemStartMenuShortcutSub = "Додати Rewind до Меню Пуск та пошуку Windows.",
                 SystemHudTitle = "HUD-сповіщення після запису",
                 SystemHudSub = "Непомітний банер на екрані без втрати фокусу в іграх.",
                 SystemThemeTitle = "Тема інтерфейсу (Темна / Світла)",
                 SystemThemeSub = "Перемикання між темним та світлим оформленням.",
+                ThemeDark = "Темна",
+                ThemeLight = "Світла",
 
                 AboutVersionTitle = "Версія програми",
                 AboutVersionSub = "Автономний single-file виконуваний файл без сторонніх бібліотек.",
                 AboutGpuTitle = "Апаратний GPU-кодувальник",
-                AboutGpuSub = "Нативне апаратне прискорення h264_nvenc із нульовою затримкою.",
+                AboutGpuSub = "Автовизначення кодувальника: NVENC, AMD AMF, Intel QSV або x264.",
                 AboutAudioTitle = "Звуковий рушій",
                 AboutAudioSub = "WASAPI 48kHz Стерео з мікшером у реальному часі.",
                 AboutFootprintTitle = "Навантаження на систему",
-                AboutFootprintSub = "Мінімальне використання процесора (<0.5%) та ~80 МБ RAM.",
+                AboutFootprintSub = "Низьке навантаження на процесор і пам'ять завдяки апаратному кодуванню.",
 
                 TrayHeader = "Rewind v0.2",
-                TrayBufferActive = "    ● Буфер активний (NVENC)",
-                TrayBufferPaused = "    ○ Буфер призупинено",
-                TraySaveClip = "⚡  Зберегти повтор",
-                TrayOpenFolder = "📁  Відкрити папку з кліпами",
+                TrayBufferActive = "Буфер активний",
+                TrayBufferPaused = "Буфер призупинено",
+                TraySaveClip = "Зберегти повтор",
+                TrayOpenFolder = "Відкрити папку з кліпами",
                 TrayPauseBuffer = "Призупинити буфер",
                 TrayResumeBuffer = "Відновити буфер",
-                TraySettings = "⚙️  Налаштування Rewind",
-                TrayExit = "❌  Вийти з програми",
+                TraySettings = "Налаштування Rewind",
+                TrayExit = "Вийти з програми",
 
                 HudTitleFormat = "Кліп збережено ({0}с)",
                 HudSubtitle = "Повтор готовий у папці з кліпами.",
@@ -1204,10 +1324,10 @@ namespace ClipFlow {
                 SectionHeaderSystemSub = "Персоналізація теми, HUD-сповіщень та автозапуску з Windows.",
 
                 VideoGpuTitle = "Апаратне прискорення кодування",
-                VideoGpuSub = "GPU-кодер зменшує навантаження на процесор до < 0.5%, гарантуючи стабільний FPS.",
+                VideoGpuSub = "Апаратний GPU-кодувальник розвантажує процесор під час запису гри.",
                 HotkeyGlobalTitle = "Режим глобального перехоплення",
                 HotkeyGlobalSub = "Комбінація реєструється в системі для всіх повноекранних ігор.",
-                HotkeyBadgeText = "✓ Працює у будь-якій повноекранній грі",
+                HotkeyBadgeText = "Працює у будь-якій повноекранній грі",
                 SystemBufferActivityTitle = "Активність фонового буфера",
                 SystemBufferActivitySub = "Ви можете тимчасово зупинити відеокодер, коли не плануєте записувати повтори.",
 
@@ -1219,7 +1339,7 @@ namespace ClipFlow {
                 SoundPresetCustom = "Власний файл",
                 SoundCustomEmpty = "Файл не обрано",
 
-                ToastClipSaved = "🎬 Кліп успішно збережено!",
+                ToastClipSaved = "Кліп успішно збережено!",
                 ToastPlayNow = "Відтворити зараз",
                 TooltipLightMode = "Перемкнути на світлу тему",
                 TooltipDarkMode = "Перемкнути на темну тему",
@@ -1241,12 +1361,12 @@ namespace ClipFlow {
         public static Dictionary<string, string> AvailableLanguages {
             get {
                 return new Dictionary<string, string> {
-                    { "pl", "🇵🇱  Polski" },
-                    { "en", "🇬🇧  English" },
-                    { "de", "🇩🇪  Deutsch" },
-                    { "es", "🇪🇸  Español" },
-                    { "fr", "🇫🇷  Français" },
-                    { "ua", "🇺🇦  Українська" }
+                    { "pl", "PL \u00b7 Polski" },
+                    { "en", "EN \u00b7 English" },
+                    { "de", "DE \u00b7 Deutsch" },
+                    { "es", "ES \u00b7 Espa\u00f1ol" },
+                    { "fr", "FR \u00b7 Fran\u00e7ais" },
+                    { "ua", "UA \u00b7 \u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430" }
                 };
             }
         }

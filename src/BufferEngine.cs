@@ -11,7 +11,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 namespace ClipFlow {
-    public class BufferEngine {
+    public class BufferEngine : IDisposable {
         private readonly AppSettings _settings;
         private Process _ffmpegProcess;
         private WasapiLoopbackServer _audioServer;
@@ -20,13 +20,28 @@ namespace ClipFlow {
         private readonly object _lock = new object();
         private bool _isSaving;
         private string _resolvedFfmpegPath;
-        private string _activeEncoder = "h264_nvenc";
+        private string _activeEncoder = "libx264";
+        private int _activeAudioSampleRate = 48000;
+        private bool _encoderDetected = false;
         private bool _useDdagrab = true;
         private DateTime _recordStartTime = DateTime.MinValue;
         private System.Threading.Timer _watchdogTimer;
         private volatile bool _isSessionLocked = false;
         private volatile bool _isStopping = false;
         private int _consecutiveCrashes = 0;
+
+        private static readonly string[] HARDWARE_ENCODERS = new string[] {
+            "h264_nvenc",
+            "h264_amf",
+            "h264_qsv"
+        };
+
+        private static readonly string[] ENCODER_FALLBACK_CHAIN = new string[] {
+            "h264_nvenc",
+            "h264_amf",
+            "h264_qsv",
+            "libx264"
+        };
 
         public event Action<bool, string> StatusChanged;
         public event Action<int> ClipSaving;
@@ -39,6 +54,30 @@ namespace ClipFlow {
 
         public string ActiveEncoder {
             get { return _activeEncoder; }
+        }
+
+        public string ActiveEncoderDisplay {
+            get {
+                if (_activeEncoder == "h264_nvenc") return "NVIDIA NVENC";
+                if (_activeEncoder == "h264_amf") return "AMD AMF";
+                if (_activeEncoder == "h264_qsv") return "Intel QSV";
+                return "CPU x264";
+            }
+        }
+
+        public string ActiveCaptureMode {
+            get {
+                bool useDda = _useDdagrab && (_settings == null || !string.Equals(_settings.CaptureEngine, "GDI", StringComparison.OrdinalIgnoreCase));
+                return useDda ? "DirectX DDA" : "GDI";
+            }
+        }
+
+        public string BufferDir {
+            get { return _bufferDir; }
+        }
+
+        public int ActiveAudioSampleRate {
+            get { return _audioServer != null ? _audioServer.SampleRate : _activeAudioSampleRate; }
         }
 
         public BufferEngine(AppSettings settings) {
@@ -79,8 +118,7 @@ namespace ClipFlow {
                 fbFfmpeg,
                 legacyFfmpeg,
                 Path.Combine(baseDir, "..", "..", "tools", "ffmpeg.exe"),
-                Path.Combine(baseDir, "tools", "ffmpeg.exe"),
-                @"E:\clipowanie\tools\ffmpeg.exe"
+                Path.Combine(baseDir, "tools", "ffmpeg.exe")
             };
 
             foreach (var c in candidates) {
@@ -88,7 +126,9 @@ namespace ClipFlow {
                     string full = Path.GetFullPath(c);
                     if (File.Exists(full) && new FileInfo(full).Length > 10000000) {
                         _resolvedFfmpegPath = full;
-                        DetectEncoder(full);
+                        if (!_encoderDetected) {
+                            DetectEncoder(full);
+                        }
                         return full;
                     }
                 } catch { }
@@ -114,7 +154,9 @@ namespace ClipFlow {
 
                         if (File.Exists(localFfmpeg) && new FileInfo(localFfmpeg).Length > 10000000) {
                             _resolvedFfmpegPath = localFfmpeg;
-                            DetectEncoder(localFfmpeg);
+                            if (!_encoderDetected) {
+                                DetectEncoder(localFfmpeg);
+                            }
                             return localFfmpeg;
                         }
                     }
@@ -127,34 +169,42 @@ namespace ClipFlow {
             return _resolvedFfmpegPath;
         }
 
-        private void DetectEncoder(string ffmpegPath) {
+        private bool ProbeEncoder(string ffmpegPath, string encoderName) {
+            if (string.IsNullOrEmpty(ffmpegPath)) return false;
             try {
                 var psi = new ProcessStartInfo {
                     FileName = ffmpegPath,
-                    Arguments = "-hide_banner -encoders",
+                    Arguments = string.Format("-hide_banner -loglevel error -f lavfi -i color=c=black:s=64x64:d=0.1 -frames:v 1 -c:v {0} -f null -", encoderName),
                     CreateNoWindow = true,
                     UseShellExecute = false,
-                    RedirectStandardOutput = true,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
                     WindowStyle = ProcessWindowStyle.Hidden
                 };
 
                 using (var proc = Process.Start(psi)) {
-                    string output = proc.StandardOutput.ReadToEnd();
-                    proc.WaitForExit(3000);
-
-                    if (output.Contains("h264_nvenc")) {
-                        _activeEncoder = "h264_nvenc"; // NVIDIA GeForce RTX
-                    } else if (output.Contains("h264_amf")) {
-                        _activeEncoder = "h264_amf"; // AMD Radeon
-                    } else if (output.Contains("h264_qsv")) {
-                        _activeEncoder = "h264_qsv"; // Intel QuickSync
-                    } else {
-                        _activeEncoder = "libx264"; // Universal CPU fallback
+                    if (proc == null) return false;
+                    if (!proc.WaitForExit(3000)) {
+                        try { proc.Kill(); } catch { }
+                        return false;
                     }
+                    return proc.ExitCode == 0;
                 }
             } catch {
-                _activeEncoder = "h264_nvenc";
+                return false;
             }
+        }
+
+        private void DetectEncoder(string ffmpegPath) {
+            _encoderDetected = true;
+            for (int i = 0; i < HARDWARE_ENCODERS.Length; i++) {
+                string candidate = HARDWARE_ENCODERS[i];
+                if (ProbeEncoder(ffmpegPath, candidate)) {
+                    _activeEncoder = candidate;
+                    return;
+                }
+            }
+            _activeEncoder = "libx264";
         }
 
         private void KillStaleFfmpegProcesses() {
@@ -200,6 +250,7 @@ namespace ClipFlow {
                     if (_audioServer != null) {
                         _audioServer.Stop();
                         _audioServer.Dispose();
+                        _audioServer = null;
                     }
                     _audioServer = new WasapiLoopbackServer(
                         _settings.SystemVolumePercent / 100f,
@@ -207,8 +258,14 @@ namespace ClipFlow {
                         _settings.SelectedMicId,
                         _settings.SeparateAudioTracks
                     );
+                    _activeAudioSampleRate = _audioServer.SampleRate;
                     _audioServer.Start();
                 } catch (Exception ex) {
+                    if (_audioServer != null) {
+                        try { _audioServer.Stop(); } catch { }
+                        try { _audioServer.Dispose(); } catch { }
+                        _audioServer = null;
+                    }
                     NotifyError("Ostrzeżenie audio: " + ex.Message);
                 }
 
@@ -352,6 +409,10 @@ namespace ClipFlow {
                     if (_settings.SeparateAudioTracks && _audioServer != null) {
                         gdiFilter = "-filter_complex \"[1:a]pan=stereo|c0=c0|c1=c1[a_sys];[1:a]pan=stereo|c0=c2|c1=c3[a_mic]\" ";
                         gdiMap = "-map 0:v -map \"[a_sys]\" -map \"[a_mic]\" ";
+                    } else if (_audioServer != null) {
+                        gdiMap = "-map 0:v -map 1:a ";
+                    } else {
+                        gdiMap = "-map 0:v ";
                     }
 
                     args = string.Format(
@@ -400,24 +461,58 @@ namespace ClipFlow {
                     NotifyStatus(true, string.Format("Bufor aktywny ({0} + Audio)", encoderLabel));
                 } catch (Exception ex) {
                     _isRecording = false;
+                    if (_ffmpegProcess != null) {
+                        try { _ffmpegProcess.Exited -= OnProcessExited; } catch { }
+                        try { _ffmpegProcess.Dispose(); } catch { }
+                        _ffmpegProcess = null;
+                    }
                     NotifyError("Błąd uruchamiania bufora: " + ex.Message);
                     NotifyStatus(false, "Błąd bufora");
                 }
             }
         }
 
+        private string GetNextFallbackEncoder(string currentEncoder) {
+            int idx = Array.IndexOf(ENCODER_FALLBACK_CHAIN, currentEncoder);
+            if (idx < 0) return "libx264";
+            for (int i = idx + 1; i < ENCODER_FALLBACK_CHAIN.Length; i++) {
+                string next = ENCODER_FALLBACK_CHAIN[i];
+                if (next == "libx264") return next;
+                if (!string.IsNullOrEmpty(_resolvedFfmpegPath) && File.Exists(_resolvedFfmpegPath) && ProbeEncoder(_resolvedFfmpegPath, next)) {
+                    return next;
+                }
+            }
+            return "libx264";
+        }
+
         private void OnProcessExited(object sender, EventArgs e) {
+            bool shouldStepDownEncoder = false;
+            string currentEncSnapshot = null;
+
             lock (_lock) {
+                if (_ffmpegProcess != null) {
+                    try { _ffmpegProcess.Exited -= OnProcessExited; } catch { }
+                    try { _ffmpegProcess.Dispose(); } catch { }
+                    _ffmpegProcess = null;
+                }
+
                 if (_isStopping || _isSessionLocked) return;
 
                 if (_isRecording) {
                     _isRecording = false;
 
-                    if (_useDdagrab && (DateTime.UtcNow - _recordStartTime).TotalSeconds < 3.0) {
+                    bool usingDda = _useDdagrab && !string.Equals(_settings.CaptureEngine, "GDI", StringComparison.OrdinalIgnoreCase);
+                    if ((DateTime.UtcNow - _recordStartTime).TotalSeconds < 3.0) {
                         _consecutiveCrashes++;
                         if (_consecutiveCrashes >= 2) {
-                            _useDdagrab = false;
-                            NotifyStatus(false, "Przełączanie na tryb GDI...");
+                            _consecutiveCrashes = 0;
+                            if (usingDda) {
+                                _useDdagrab = false;
+                                NotifyStatus(false, "Przełączanie na tryb GDI...");
+                            } else if (_activeEncoder != "libx264") {
+                                shouldStepDownEncoder = true;
+                                currentEncSnapshot = _activeEncoder;
+                            }
                         }
                     } else {
                         _consecutiveCrashes = 0;
@@ -426,9 +521,15 @@ namespace ClipFlow {
                     NotifyStatus(false, "Bufor zatrzymany (auto-wznawianie...)");
 
                     ThreadPool.QueueUserWorkItem(delegate {
+                        if (shouldStepDownEncoder) {
+                            string nextEnc = GetNextFallbackEncoder(currentEncSnapshot);
+                            lock (_lock) {
+                                _activeEncoder = nextEnc;
+                            }
+                        }
                         Thread.Sleep(1500);
                         lock (_lock) {
-                            if (!_isSessionLocked && _settings.BufferActive && !_isRecording) {
+                            if (!_isSessionLocked && !_isStopping && _settings.BufferActive && !_isRecording) {
                                 Start();
                             }
                         }
@@ -591,6 +692,7 @@ namespace ClipFlow {
                             try { _ffmpegProcess.Kill(); } catch { }
                         }
                     }
+                    try { _ffmpegProcess.Dispose(); } catch { }
                 }
             } catch { } finally {
                 _ffmpegProcess = null;
@@ -606,6 +708,17 @@ namespace ClipFlow {
 
             if (cleanBuffer) {
                 CleanBufferDir();
+            }
+        }
+
+        public void Dispose() {
+            lock (_lock) {
+                _isStopping = true;
+                if (_watchdogTimer != null) {
+                    try { _watchdogTimer.Dispose(); } catch { }
+                    _watchdogTimer = null;
+                }
+                StopInternal(cleanBuffer: true);
             }
         }
 
@@ -669,9 +782,18 @@ namespace ClipFlow {
             // Staleness guard: if newest segment is older than 8s, recorder was stalled/dead!
             if ((DateTime.UtcNow - newest.LastWriteTimeUtc).TotalSeconds > 8.0) {
                 NotifyError("Bufor nie zawierał świeżych klatek (trwa restart bufora).");
-                StopInternal(cleanBuffer: true);
-                Start();
+                lock (_lock) {
+                    if (!_isSessionLocked && !_isStopping) {
+                        StopInternal(cleanBuffer: true);
+                        Start();
+                    }
+                }
                 return;
+            }
+
+            // Exclude the active currently-written segment so FFmpeg isn't mid-write on the last .ts file
+            if (files.Count >= 2) {
+                files.RemoveAt(files.Count - 1);
             }
 
             int segTime = 2;
@@ -701,11 +823,17 @@ namespace ClipFlow {
 
             string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
             string outputClip = Path.Combine(clipsDir, string.Format("Clip_{0}.mp4", timestamp));
+            int collisionIndex = 1;
+            while (File.Exists(outputClip)) {
+                outputClip = Path.Combine(clipsDir, string.Format("Clip_{0}_{1}.mp4", timestamp, collisionIndex));
+                collisionIndex++;
+            }
+
             string ffmpegPath = FindOrExtractFfmpeg();
 
-            // Szybka jednoetapowa konkatenacja stream-copy bez zbędnego drugiego przejścia faststart
+            // Szybka jednoetapowa konkatenacja stream-copy z zachowaniem wszystkich ścieżek audio (-map 0)
             string concatArgs = string.Format(
-                "-y -nostats -loglevel error -f concat -safe 0 -i \"{0}\" -c copy -fflags +genpts -avoid_negative_ts make_zero \"{1}\"",
+                "-y -nostats -loglevel error -f concat -safe 0 -i \"{0}\" -map 0 -c copy -fflags +genpts -avoid_negative_ts make_zero \"{1}\"",
                 listFile, outputClip
             );
 
@@ -714,16 +842,27 @@ namespace ClipFlow {
                 Arguments = concatArgs,
                 CreateNoWindow = true,
                 UseShellExecute = false,
+                RedirectStandardOutput = false,
+                RedirectStandardError = false,
                 WindowStyle = ProcessWindowStyle.Hidden
             };
 
-            using (var proc = Process.Start(psi)) {
-                proc.WaitForExit(10000);
+            bool concatSuccess = false;
+            try {
+                using (var proc = Process.Start(psi)) {
+                    if (proc != null) {
+                        if (!proc.WaitForExit(15000)) {
+                            try { proc.Kill(); } catch { }
+                        } else {
+                            concatSuccess = (proc.ExitCode == 0);
+                        }
+                    }
+                }
+            } finally {
+                try { File.Delete(listFile); } catch { }
             }
 
-            try { File.Delete(listFile); } catch { }
-
-            if (File.Exists(outputClip) && new FileInfo(outputClip).Length > 0) {
+            if (concatSuccess && File.Exists(outputClip) && new FileInfo(outputClip).Length > 0) {
                 int actualDuration = chosen.Count * segTime;
                 if (ClipSaved != null) {
                     ClipSaved(outputClip, actualDuration);
@@ -732,6 +871,9 @@ namespace ClipFlow {
                 // Enforce storage limits asynchronously
                 ThreadPool.QueueUserWorkItem(delegate { EnforceStorageLimits(); });
             } else {
+                try {
+                    if (File.Exists(outputClip)) File.Delete(outputClip);
+                } catch { }
                 NotifyError("Nie udało się wygenerować pliku MP4 klipu.");
             }
         }
@@ -747,24 +889,45 @@ namespace ClipFlow {
                 string ext = Path.GetExtension(inputPath);
                 string timestamp = DateTime.Now.ToString("HHmmss");
                 outputPath = Path.Combine(dir, string.Format("{0}_cut_{1}{2}", filename, timestamp, ext));
+                int collisionIndex = 1;
+                while (File.Exists(outputPath)) {
+                    outputPath = Path.Combine(dir, string.Format("{0}_cut_{1}_{2}{3}", filename, timestamp, collisionIndex, ext));
+                    collisionIndex++;
+                }
 
                 string ffmpegPath = FindOrExtractFfmpeg();
                 string durationArg = string.Format(System.Globalization.CultureInfo.InvariantCulture, "-ss {0:0.##} -to {1:0.##}", startSec, endSec);
-                string args = string.Format("-y -nostats -loglevel error {0} -i \"{1}\" -c copy -avoid_negative_ts make_zero \"{2}\"", durationArg, inputPath, outputPath);
+                string args = string.Format("-y -nostats -loglevel error {0} -i \"{1}\" -map 0 -c copy -avoid_negative_ts make_zero \"{2}\"", durationArg, inputPath, outputPath);
 
                 var psi = new ProcessStartInfo {
                     FileName = ffmpegPath,
                     Arguments = args,
                     CreateNoWindow = true,
                     UseShellExecute = false,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
                     WindowStyle = ProcessWindowStyle.Hidden
                 };
 
+                bool trimSuccess = false;
                 using (var proc = Process.Start(psi)) {
-                    proc.WaitForExit(10000);
+                    if (proc != null) {
+                        if (!proc.WaitForExit(15000)) {
+                            try { proc.Kill(); } catch { }
+                        } else {
+                            trimSuccess = (proc.ExitCode == 0);
+                        }
+                    }
                 }
 
-                return File.Exists(outputPath) && new FileInfo(outputPath).Length > 0;
+                if (trimSuccess && File.Exists(outputPath) && new FileInfo(outputPath).Length > 0) {
+                    return true;
+                }
+
+                try {
+                    if (File.Exists(outputPath)) File.Delete(outputPath);
+                } catch { }
+                return false;
             } catch {
                 return false;
             }
@@ -773,7 +936,10 @@ namespace ClipFlow {
         public void EnforceStorageLimits() {
             try {
                 string clipsDir = _settings.ClipsFolder;
-                if (string.IsNullOrEmpty(clipsDir) || !Directory.Exists(clipsDir)) return;
+                if (string.IsNullOrEmpty(clipsDir)) {
+                    clipsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "clips");
+                }
+                if (!Directory.Exists(clipsDir)) return;
 
                 var dir = new DirectoryInfo(clipsDir);
                 var mp4Files = dir.GetFiles("*.mp4");

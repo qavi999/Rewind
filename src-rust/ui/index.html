@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pl" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rewind</title>
+  <link rel="stylesheet" href="http://rewind.localhost/styles.css">
+</head>
+<body>
+  <div id="app-shell">
+    <!-- 42px Slim Top Bar -->
+    <header id="top-bar">
+      <div class="brand-stack" data-drag="true">
+        <div class="logo-box" data-drag="true">
+          <img id="brand-logo" src="http://rewind.localhost/assets/logo.png" alt="Rewind" draggable="false"
+               onerror="this.style.display='none';document.getElementById('brand-logo-fallback').style.display='flex';">
+          <span id="brand-logo-fallback" class="logo-fallback" style="display:none;"></span>
+        </div>
+        <span class="brand-title" data-drag="true">Rewind</span>
+        <span class="version-badge" data-drag="true">v0.3</span>
+      </div>
+
+      <div class="drag-spacer" data-drag="true"></div>
+
+      <div class="window-controls">
+        <button id="btn-theme" class="win-btn" type="button" title=""></button>
+        <button id="btn-minimize" class="win-btn" type="button" title=""></button>
+        <button id="btn-close" class="win-btn win-btn-close" type="button" title=""></button>
+      </div>
+    </header>
+
+    <!-- Main Body: 216px Sidebar + Active Workspace -->
+    <div id="body-grid">
+      <aside id="left-sidebar">
+        <nav id="sidebar-nav">
+          <button class="nav-btn active" data-tab="0" type="button">
+            <span class="nav-accent-bar"></span>
+            <span class="nav-icon" data-icon="Clips"></span>
+            <span class="nav-label" id="nav-label-0">Moje powtórki</span>
+          </button>
+          <button class="nav-btn" data-tab="1" type="button">
+            <span class="nav-accent-bar"></span>
+            <span class="nav-icon" data-icon="Video"></span>
+            <span class="nav-label" id="nav-label-1">Wideo i bufor</span>
+          </button>
+          <button class="nav-btn" data-tab="2" type="button">
+            <span class="nav-accent-bar"></span>
+            <span class="nav-icon" data-icon="Audio"></span>
+            <span class="nav-label" id="nav-label-2">Dźwięk i mikser</span>
+          </button>
+          <button class="nav-btn" data-tab="3" type="button">
+            <span class="nav-accent-bar"></span>
+            <span class="nav-icon" data-icon="Hotkeys"></span>
+            <span class="nav-label" id="nav-label-3">Skróty klawiszowe</span>
+          </button>
+          <button class="nav-btn" data-tab="4" type="button">
+            <span class="nav-accent-bar"></span>
+            <span class="nav-icon" data-icon="Sliders"></span>
+            <span class="nav-label" id="nav-label-4">Ustawienia</span>
+          </button>
+        </nav>
+
+        <!-- Unified Always-Available Capture Dock -->
+        <div id="capture-dock">
+          <div class="dock-status-row">
+            <button id="header-status-pill" class="status-pill live" type="button" title="">
+              <span class="status-dot"></span>
+              <span id="header-status-text">REC</span>
+            </button>
+            <span id="header-encoder-pill" class="encoder-pill">NVENC</span>
+          </div>
+
+          <button id="btn-save-replay" class="btn-primary-cta" type="button">
+            <span class="cta-icon" id="save-replay-icon"></span>
+            <span class="cta-label" id="save-replay-label">Zapisz klip teraz (F8)</span>
+          </button>
+
+          <button id="btn-save-long" class="btn-secondary-dock" type="button" style="display:none;">
+            <span id="save-long-label">F7  •  120s</span>
+          </button>
+
+          <button id="btn-dock-toggle-buffer" class="btn-secondary-dock" type="button">
+            <span class="dock-tog-icon" id="dock-toggle-icon"></span>
+            <span id="dock-toggle-label">Wstrzymaj bufor</span>
+          </button>
+        </div>
+      </aside>
+
+      <main id="content-area">
+        <!-- WORKSPACE 0: CLIPS + INSPECTOR -->
+        <section id="view-clips" class="workspace active">
+          <div class="clips-left-col">
+            <div class="clips-toolbar">
+              <div class="search-box" id="clips-search-box">
+                <span class="search-icon" id="search-icon-host"></span>
+                <input id="clips-search-input" type="text" autocomplete="off" spellcheck="false" placeholder="Szukaj klipów...">
+                <button id="clips-search-clear" class="search-clear-btn" type="button" style="display:none;"></button>
+              </div>
+              <span id="clips-stats-text" class="clips-stats">0  •  0.0 MB</span>
+              <button id="btn-toolbar-open-folder" class="btn-secondary" type="button"></button>
+            </div>
+
+            <div id="toast-banner" class="toast-banner" style="display:none;">
+              <span id="toast-icon-host" class="toast-icon-host"></span>
+              <span id="toast-text" class="toast-text"></span>
+              <button id="toast-open-btn" class="toast-open-btn" type="button">Odtwórz teraz</button>
+            </div>
+
+            <div class="clips-scroll" id="clips-scroll">
+              <div id="clips-empty" class="clips-empty" style="display:none;"></div>
+              <div id="clips-list" class="clips-list"></div>
+            </div>
+          </div>
+
+          <div class="split-sep"></div>
+
+          <aside class="inspector-panel">
+            <div class="inspector-card">
+              <div class="inspector-kicker" id="inspector-kicker">PODGLĄD KLIPU</div>
+              <div id="inspector-thumb-box" class="inspector-thumb-box" style="display:none;">
+                <img id="inspector-thumb-img" alt="" draggable="false">
+                <span id="inspector-thumb-fallback" class="thumb-fallback-icon"></span>
+                <span class="inspector-play-badge" id="inspector-play-badge"></span>
+              </div>
+              <div id="inspector-title" class="inspector-title"></div>
+              <div id="inspector-meta" class="inspector-meta"></div>
+              <div id="inspector-clip-actions" class="inspector-clip-actions" style="display:none;">
+                <button id="insp-play-btn" class="btn-primary-insp" type="button"></button>
+                <div class="insp-row-2">
+                  <button id="insp-trim-btn" class="btn-secondary insp-sub-btn" type="button"></button>
+                  <button id="insp-explorer-btn" class="btn-secondary insp-sub-btn" type="button"></button>
+                </div>
+              </div>
+              <div id="inspector-folder-path" class="inspector-folder-path"></div>
+              <button id="insp-open-folder-btn" class="btn-secondary insp-full-btn" type="button"></button>
+            </div>
+
+            <div class="inspector-card">
+              <div class="telemetry-header">
+                <span id="deck-status-sub" class="telemetry-sub">Bufor aktywny</span>
+                <span id="deck-status-pill" class="status-pill live">
+                  <span class="status-dot"></span>
+                  <span id="deck-status-text">LIVE</span>
+                </span>
+              </div>
+              <div class="telemetry-grid">
+                <div class="telemetry-tile">
+                  <div class="tile-label" id="tile-lbl-dur">Bufor</div>
+                  <div class="tile-val" id="stat-dur-val">30s</div>
+                </div>
+                <div class="telemetry-tile">
+                  <div class="tile-label">FPS</div>
+                  <div class="tile-val" id="stat-fps-val">60</div>
+                </div>
+                <div class="telemetry-tile">
+                  <div class="tile-label">Bitrate</div>
+                  <div class="tile-val" id="stat-bit-val">12 Mbps</div>
+                </div>
+                <div class="telemetry-tile">
+                  <div class="tile-label" id="tile-lbl-engine">Silnik</div>
+                  <div class="tile-val" id="stat-engine-val">DirectX DDA</div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </section>
+
+        <!-- WORKSPACE 1: VIDEO & BUFFER -->
+        <section id="view-video" class="workspace workspace-scroll"></section>
+
+        <!-- WORKSPACE 2: AUDIO MIXER -->
+        <section id="view-audio" class="workspace workspace-scroll"></section>
+
+        <!-- WORKSPACE 3: HOTKEYS -->
+        <section id="view-hotkeys" class="workspace workspace-scroll"></section>
+
+        <!-- WORKSPACE 4: SYSTEM & STORAGE -->
+        <section id="view-system" class="workspace workspace-scroll"></section>
+      </main>
+    </div>
+
+    <!-- 26px Bottom Telemetry Footer -->
+    <footer id="footer-bar">
+      <div class="footer-left">
+        <span id="footer-cpu-icon" class="footer-cpu-icon"></span>
+        <span id="footer-engine-text">NVIDIA NVENC  •  DirectX DDA  •  WASAPI 48kHz</span>
+      </div>
+      <div class="footer-right" id="footer-esc-hint">Naciśnij [Esc], aby schować do zasobnika</div>
+    </footer>
+  </div>
+
+  <!-- Trim Modal -->
+  <div id="trim-modal-backdrop" class="modal-backdrop" style="display:none;">
+    <div class="modal-card trim-modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="modal-title-row">
+            <span id="trim-modal-icon" class="modal-accent-icon"></span>
+            <span id="trim-modal-title" class="modal-title">Przytnij klip</span>
+          </div>
+          <div id="trim-modal-filename" class="modal-subtitle"></div>
+        </div>
+        <button id="trim-close-btn" class="modal-close-btn" type="button"></button>
+      </div>
+      <div class="trim-inputs-grid">
+        <div class="trim-field">
+          <label id="trim-start-label" for="trim-start-input">Początek (sek.)</label>
+          <input id="trim-start-input" type="text" value="0" autocomplete="off">
+        </div>
+        <div class="trim-field">
+          <label id="trim-end-label" for="trim-end-input">Koniec (sek.)</label>
+          <input id="trim-end-input" type="text" value="15" autocomplete="off">
+        </div>
+      </div>
+      <div id="trim-error-text" class="modal-error" style="display:none;"></div>
+      <div class="modal-actions">
+        <button id="trim-cancel-btn" class="btn-secondary" type="button">Anuluj</button>
+        <button id="trim-save-btn" class="btn-primary-modal" type="button">Zapisz przyciętą kopię</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Confirmation Modal -->
+  <div id="delete-modal-backdrop" class="modal-backdrop" style="display:none;">
+    <div class="modal-card delete-modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="modal-title-row">
+            <span id="delete-modal-icon" class="modal-danger-icon"></span>
+            <span id="delete-modal-title" class="modal-title">Usuń klip</span>
+          </div>
+        </div>
+        <button id="delete-close-btn" class="modal-close-btn" type="button"></button>
+      </div>
+      <div id="delete-confirm-text" class="modal-body-text"></div>
+      <div class="modal-actions">
+        <button id="delete-cancel-btn" class="btn-secondary" type="button">Anuluj</button>
+        <button id="delete-confirm-btn" class="btn-danger-modal" type="button">Usuń</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="http://rewind.localhost/app.js"></script>
+</body>
+</html>

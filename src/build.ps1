@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Release = "v0.2",
-    [string]$Build = "0.7",
+    [string]$Build = "1.1",
     [string]$Version = ""
 )
 
@@ -51,6 +51,8 @@ $sources = @(
     "$srcDir\SoundEffect.cs",
     "$srcDir\WasapiLoopback.cs",
     "$srcDir\BufferEngine.cs",
+    "$srcDir\Icons.cs",
+    "$srcDir\Theme.cs",
     "$srcDir\MainWindow.cs",
     "$srcDir\Program.cs"
 )
@@ -92,19 +94,6 @@ $cmdArgs = @($targetArg, $platformArg, $optimizeArg, $iconArg, $resFfmpeg, $resI
 if ($LASTEXITCODE -eq 0 -and (Test-Path "$buildDir\Rewind.exe")) {
     $exeSizeMB = [math]::Round((Get-Item "$buildDir\Rewind.exe").Length / 1MB, 2)
     Write-Host "Sukces! Samodzielny plik EXE gotowy: $buildDir\Rewind.exe ($exeSizeMB MB)" -ForegroundColor Green
-
-    # Kompilacja instalatora RewindSetup.exe
-    Write-Host "Kompilacja instalatora RewindSetup.exe..." -ForegroundColor Cyan
-    $installerSources = @("$srcDir\AssemblyInfo.cs", "$srcDir\Installer.cs")
-    $installerOutArg = "/out:`"$buildDir\RewindSetup.exe`""
-    $resPayload = "/resource:`"$buildDir\Rewind.exe`",rewind_payload.exe"
-    $installerArgs = @($targetArg, $platformArg, $optimizeArg, $iconArg, $resIcon, $resPayload, $installerOutArg) + $refs + $installerSources
-    & $csc $installerArgs
-
-    if ($LASTEXITCODE -eq 0 -and (Test-Path "$buildDir\RewindSetup.exe")) {
-        $setupSizeMB = [math]::Round((Get-Item "$buildDir\RewindSetup.exe").Length / 1MB, 2)
-        Write-Host "Sukces! Instalator gotowy: $buildDir\RewindSetup.exe ($setupSizeMB MB)" -ForegroundColor Green
-    }
 
     # =========================================================================
     # Budowanie i pakowanie wersji dla systemu Linux
@@ -201,7 +190,7 @@ if ($LASTEXITCODE -eq 0 -and (Test-Path "$buildDir\Rewind.exe")) {
     }
 
     # Clean any stale files from build directory
-    $validFiles = @("Rewind.exe", "RewindSetup.exe", "RewindSetup", "install.sh", "uninstall.sh", "Rewind-$Release-Linux.tar.gz")
+    $validFiles = @("Rewind.exe", "RewindSetup", "install.sh", "uninstall.sh", "Rewind-$Release-Linux.tar.gz")
     Get-ChildItem -Path $buildDir -File | Where-Object { $validFiles -notcontains $_.Name } | Remove-Item -Force -ErrorAction SilentlyContinue
 
     # Mirror to v.02 if Release is v0.2 so both folder name formats exist

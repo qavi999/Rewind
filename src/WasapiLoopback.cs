@@ -63,6 +63,7 @@ namespace ClipFlow {
     public struct PROPVARIANT {
         [FieldOffset(0)] public ushort vt;
         [FieldOffset(8)] public IntPtr pwszVal;
+        [FieldOffset(16)] public long reserved;
     }
 
     [Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -118,15 +119,19 @@ namespace ClipFlow {
         [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint uPeriod);
         [DllImport("propsys.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         public static extern int PropVariantToString([In] ref PROPVARIANT propvar, [Out] StringBuilder psz, uint cch);
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref PROPVARIANT pvar);
 
         private const int AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
         private const int AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002;
 
         private readonly string _pipeName;
         private readonly string _fullPipePath;
+        private readonly object _pipeLock = new object();
         private Thread _workerThread;
         private volatile bool _isRunning;
         private NamedPipeServerStream _pipeServer;
+        private bool _sampleRateDetected = false;
 
         public volatile float SystemVolume = 1.0f;
         public volatile float MicVolume = 1.0f;
@@ -147,6 +152,11 @@ namespace ClipFlow {
         private float[] _micTempFloats = new float[8192];
         private short[] _micTempShorts = new short[8192];
         private byte[] _micTempBytes = new byte[16384];
+        private float[] _micStereoScratch = new float[8192];
+        private double _micResamplePos = 0.0;
+        private float _micPrevL = 0f;
+        private float _micPrevR = 0f;
+        private bool _micHasPrev = false;
 
         public WasapiLoopbackServer(float sysVol, float micVol, string micId, bool separateTracks = false) {
             _pipeName = "clipflow_audio_" + Guid.NewGuid().ToString("N");
@@ -157,39 +167,97 @@ namespace ClipFlow {
             MicEnabled = (MicDeviceId != "none");
             SeparateTracks = separateTracks;
             SampleRate = 48000;
+            InitAudioParams();
+        }
+
+        private static void SafeReleaseCom(object obj) {
+            if (obj != null) {
+                try {
+                    if (Marshal.IsComObject(obj)) {
+                        Marshal.ReleaseComObject(obj);
+                    }
+                } catch { }
+            }
+        }
+
+        public void InitAudioParams() {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice dev = null;
+            IAudioClient client = null;
+            IntPtr pFmt = IntPtr.Zero;
+            IntPtr pClientObj = IntPtr.Zero;
+            try {
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                if (enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out dev) == 0 && dev != null) {
+                    Guid iidClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                    if (dev.Activate(iidClient, 1, IntPtr.Zero, out pClientObj) == 0 && pClientObj != IntPtr.Zero) {
+                        client = (IAudioClient)Marshal.GetObjectForIUnknown(pClientObj);
+                        Marshal.Release(pClientObj);
+                        pClientObj = IntPtr.Zero;
+
+                        if (client.GetMixFormat(out pFmt) == 0 && pFmt != IntPtr.Zero) {
+                            var wf = (WAVEFORMATEX)Marshal.PtrToStructure(pFmt, typeof(WAVEFORMATEX));
+                            if (wf.nSamplesPerSec > 0) {
+                                SampleRate = (int)wf.nSamplesPerSec;
+                                _sampleRateDetected = true;
+                            }
+                        }
+                    }
+                }
+            } catch {
+            } finally {
+                if (pClientObj != IntPtr.Zero) {
+                    try { Marshal.Release(pClientObj); } catch { }
+                }
+                if (pFmt != IntPtr.Zero) {
+                    try { Marshal.FreeCoTaskMem(pFmt); } catch { }
+                }
+                SafeReleaseCom(client);
+                SafeReleaseCom(dev);
+                SafeReleaseCom(enumerator);
+            }
         }
 
         public static List<AudioDeviceInfo> GetMicrophoneDevices() {
             var list = new List<AudioDeviceInfo>();
             list.Add(new AudioDeviceInfo { Id = "default", Name = "Domyślny mikrofon systemowy" });
 
+            IMMDeviceEnumerator enumerator = null;
+            IMMDeviceCollection coll = null;
             try {
-                var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
-                IMMDeviceCollection coll;
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
                 int hr = enumerator.EnumAudioEndpoints(EDataFlow.eCapture, 1 /* DEVICE_STATE_ACTIVE */, out coll);
                 if (hr == 0 && coll != null) {
                     uint count;
                     coll.GetCount(out count);
                     for (uint i = 0; i < count; i++) {
-                        IMMDevice dev;
-                        if (coll.Item(i, out dev) == 0 && dev != null) {
-                            string id;
-                            dev.GetId(out id);
-                            string name = GetDeviceFriendlyName(dev);
-                            if (string.IsNullOrEmpty(name)) name = "Mikrofon #" + (i + 1);
-                            list.Add(new AudioDeviceInfo { Id = id, Name = name });
+                        IMMDevice dev = null;
+                        try {
+                            if (coll.Item(i, out dev) == 0 && dev != null) {
+                                string id;
+                                dev.GetId(out id);
+                                string name = GetDeviceFriendlyName(dev);
+                                if (string.IsNullOrEmpty(name)) name = "Mikrofon #" + (i + 1);
+                                list.Add(new AudioDeviceInfo { Id = id, Name = name });
+                            }
+                        } finally {
+                            SafeReleaseCom(dev);
                         }
                     }
                 }
-            } catch { }
+            } catch {
+            } finally {
+                SafeReleaseCom(coll);
+                SafeReleaseCom(enumerator);
+            }
 
             list.Add(new AudioDeviceInfo { Id = "none", Name = "Brak / Wyłączony mikrofon" });
             return list;
         }
 
         private static string GetDeviceFriendlyName(IMMDevice dev) {
+            IPropertyStore props = null;
             try {
-                IPropertyStore props;
                 if (dev.OpenPropertyStore(0, out props) == 0 && props != null) {
                     uint count;
                     props.GetCount(out count);
@@ -197,15 +265,23 @@ namespace ClipFlow {
                         PROPERTYKEY key;
                         props.GetAt(i, out key);
                         if (key.pid == 14) { // PKEY_Device_FriendlyName
-                            PROPVARIANT pv;
-                            props.GetValue(ref key, out pv);
-                            var sb = new StringBuilder(256);
-                            PropVariantToString(ref pv, sb, 256);
-                            if (sb.Length > 0) return sb.ToString();
+                            PROPVARIANT pv = new PROPVARIANT();
+                            try {
+                                if (props.GetValue(ref key, out pv) == 0) {
+                                    var sb = new StringBuilder(256);
+                                    PropVariantToString(ref pv, sb, 256);
+                                    if (sb.Length > 0) return sb.ToString();
+                                }
+                            } finally {
+                                try { PropVariantClear(ref pv); } catch { }
+                            }
                         }
                     }
                 }
-            } catch { }
+            } catch {
+            } finally {
+                SafeReleaseCom(props);
+            }
             return null;
         }
 
@@ -221,15 +297,17 @@ namespace ClipFlow {
 
         public void Stop() {
             _isRunning = false;
-            try {
+            lock (_pipeLock) {
                 if (_pipeServer != null) {
-                    _pipeServer.Close();
+                    try { _pipeServer.Close(); } catch { }
+                    try { _pipeServer.Dispose(); } catch { }
+                    _pipeServer = null;
                 }
-            } catch { }
+            }
 
-            if (_workerThread != null && _workerThread.IsAlive) {
+            if (_workerThread != null && _workerThread != Thread.CurrentThread && _workerThread.IsAlive) {
                 try {
-                    _workerThread.Join(300);
+                    _workerThread.Join(500);
                 } catch { }
             }
         }
@@ -256,9 +334,13 @@ namespace ClipFlow {
             int micChannels = 2;
             int micBitsPerSample = 32;
             bool micIsFloat = true;
+            int micSampleRate = SampleRate;
+
+            IMMDeviceEnumerator enumerator = null;
+            NamedPipeServerStream pipe = null;
 
             try {
-                _pipeServer = new NamedPipeServerStream(
+                pipe = new NamedPipeServerStream(
                     _pipeName,
                     PipeDirection.Out,
                     1,
@@ -268,15 +350,24 @@ namespace ClipFlow {
                     131072
                 );
 
-                var asyncResult = _pipeServer.BeginWaitForConnection(null, null);
+                lock (_pipeLock) {
+                    if (!_isRunning) {
+                        try { pipe.Dispose(); } catch { }
+                        pipe = null;
+                        return;
+                    }
+                    _pipeServer = pipe;
+                }
+
+                var asyncResult = pipe.BeginWaitForConnection(null, null);
                 while (_isRunning && !asyncResult.IsCompleted) {
                     Thread.Sleep(15);
                 }
 
                 if (!_isRunning) return;
-                _pipeServer.EndWaitForConnection(asyncResult);
+                pipe.EndWaitForConnection(asyncResult);
 
-                var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
                 Guid iidClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
                 Guid iidRender = new Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
                 Guid iidCapture = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
@@ -288,7 +379,7 @@ namespace ClipFlow {
 
                 if (MicEnabled && MicDeviceId != "none") {
                     TryInitMic(enumerator, MicDeviceId, iidClient, iidCapture, emptyGuid,
-                        ref micClient, ref micCapture, ref pMicFormat, ref micChannels, ref micBitsPerSample, ref micIsFloat);
+                        ref micClient, ref micCapture, ref pMicFormat, ref micChannels, ref micBitsPerSample, ref micIsFloat, ref micSampleRate);
                 }
 
                 // Mixing & Streaming Buffers
@@ -302,7 +393,7 @@ namespace ClipFlow {
                 int consecutiveErrors = 0;
                 bool needsReset = false;
 
-                while (_isRunning && _pipeServer.IsConnected) {
+                while (_isRunning && pipe.IsConnected) {
                     // A. Keep Silent Render Stream Alive (Crucial: prevents WASAPI loopback starvation!)
                     if (renderClient != null && audioRender != null) {
                         uint padding;
@@ -326,20 +417,32 @@ namespace ClipFlow {
                         while (micCapture.GetNextPacketSize(out micPkt) == 0 && micPkt > 0) {
                             IntPtr pData; uint frames; int flags; ulong pos, qpc;
                             if (micCapture.GetBuffer(out pData, out frames, out flags, out pos, out qpc) == 0) {
-                                if (frames > 0) {
-                                    if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) {
-                                        for (int i = 0; i < frames * 2; i++) {
-                                            micFifo.Enqueue(0f);
+                                try {
+                                    if (frames > 0) {
+                                        if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) {
+                                            int outSilentFrames = (micSampleRate == SampleRate || micSampleRate <= 0)
+                                                ? (int)frames
+                                                : (int)Math.Round(frames * (double)SampleRate / (double)micSampleRate);
+                                            for (int i = 0; i < outSilentFrames * 2; i++) {
+                                                micFifo.Enqueue(0f);
+                                            }
+                                            _micPrevL = 0f;
+                                            _micPrevR = 0f;
+                                            _micHasPrev = true;
+                                            _micResamplePos = 0.0;
+                                        } else {
+                                            ExtractMicSamplesToFifo(pData, frames, micChannels, micBitsPerSample, micIsFloat, micSampleRate, MicVolume, micFifo);
                                         }
-                                    } else {
-                                        ExtractMicSamplesToFifo(pData, frames, micChannels, micBitsPerSample, micIsFloat, MicVolume, micFifo);
                                     }
+                                } finally {
                                     micCapture.ReleaseBuffer(frames);
                                 }
                             }
                         }
-                        // Bound mic FIFO to avoid drift/latency (max ~150ms buffer)
-                        while (micFifo.Count > 14400) {
+                        // Bound mic FIFO to avoid drift/latency (max ~150ms buffer, preserving L/R pairs)
+                        int maxMicFloats = Math.Max(4800, (int)(SampleRate * 0.15) * 2);
+                        while (micFifo.Count > maxMicFloats && micFifo.Count >= 2) {
+                            micFifo.Dequeue();
                             micFifo.Dequeue();
                         }
                     }
@@ -355,100 +458,105 @@ namespace ClipFlow {
                                 hadPackets = true;
                                 IntPtr pData; uint frames; int flags; ulong pos, qpc;
                                 if (loopCapture.GetBuffer(out pData, out frames, out flags, out pos, out qpc) == 0) {
-                                    if (frames > 0) {
-                                        float curSysVol = SystemVolume;
-                                        bool isSysSilent = ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) || (curSysVol < 0.001f);
+                                    bool writeFailed = false;
+                                    try {
+                                        if (frames > 0) {
+                                            float curSysVol = SystemVolume;
+                                            bool isSysSilent = ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) || (curSysVol < 0.001f);
 
-                                        if (SeparateTracks) {
-                                            int quadSamples = (int)frames * 4;
-                                            int stereoSamples = (int)frames * 2;
-                                            if (mixFloats.Length < quadSamples) {
-                                                mixFloats = new float[quadSamples * 2];
-                                                byteBuffer = new byte[mixFloats.Length * 4];
-                                            }
-                                            if (sysStereo.Length < stereoSamples) {
-                                                sysStereo = new float[stereoSamples * 2];
-                                            }
-
-                                            if (isSysSilent) {
-                                                Array.Clear(sysStereo, 0, stereoSamples);
-                                            } else {
-                                                ExtractSystemSamples(pData, frames, sysChannels, sysBitsPerSample, sysIsFloat, curSysVol, sysStereo);
-                                            }
-
-                                            for (int i = 0; i < (int)frames; i++) {
-                                                float micL = 0f;
-                                                float micR = 0f;
-                                                if (micFifo.Count >= 2) {
-                                                    micL = micFifo.Dequeue();
-                                                    micR = micFifo.Dequeue();
-                                                } else if (micFifo.Count == 1) {
-                                                    micL = micFifo.Dequeue();
-                                                    micR = micL;
+                                            if (SeparateTracks) {
+                                                int quadSamples = (int)frames * 4;
+                                                int stereoSamples = (int)frames * 2;
+                                                if (mixFloats.Length < quadSamples) {
+                                                    mixFloats = new float[quadSamples * 2];
+                                                    byteBuffer = new byte[mixFloats.Length * 4];
+                                                }
+                                                if (sysStereo.Length < stereoSamples) {
+                                                    sysStereo = new float[stereoSamples * 2];
                                                 }
 
-                                                mixFloats[i * 4 + 0] = sysStereo[i * 2 + 0];
-                                                mixFloats[i * 4 + 1] = sysStereo[i * 2 + 1];
-                                                mixFloats[i * 4 + 2] = micL;
-                                                mixFloats[i * 4 + 3] = micR;
-                                            }
-
-                                            int bytesToWrite = quadSamples * 4;
-                                            Buffer.BlockCopy(mixFloats, 0, byteBuffer, 0, bytesToWrite);
-                                            try {
-                                                _pipeServer.Write(byteBuffer, 0, bytesToWrite);
-                                                lastWriteTick = Stopwatch.GetTimestamp();
-                                            } catch {
-                                                break;
-                                            }
-                                        } else {
-                                            int samples = (int)frames * 2; // Stereo output
-                                            if (mixFloats.Length < samples) {
-                                                mixFloats = new float[samples * 2];
-                                                byteBuffer = new byte[mixFloats.Length * 4];
-                                            }
-
-                                            if (isSysSilent) {
-                                                Array.Clear(mixFloats, 0, samples);
-                                            } else {
-                                                ExtractSystemSamples(pData, frames, sysChannels, sysBitsPerSample, sysIsFloat, curSysVol, mixFloats);
-                                            }
-
-                                            // Mix in microphone
-                                            for (int i = 0; i < samples; i += 2) {
-                                                float micL = 0f;
-                                                float micR = 0f;
-                                                if (micFifo.Count >= 2) {
-                                                    micL = micFifo.Dequeue();
-                                                    micR = micFifo.Dequeue();
-                                                } else if (micFifo.Count == 1) {
-                                                    micL = micFifo.Dequeue();
-                                                    micR = micL;
+                                                if (isSysSilent) {
+                                                    Array.Clear(sysStereo, 0, stereoSamples);
+                                                } else {
+                                                    ExtractSystemSamples(pData, frames, sysChannels, sysBitsPerSample, sysIsFloat, curSysVol, sysStereo);
                                                 }
 
-                                                float outL = mixFloats[i] + micL;
-                                                float outR = mixFloats[i + 1] + micR;
+                                                for (int i = 0; i < (int)frames; i++) {
+                                                    float micL = 0f;
+                                                    float micR = 0f;
+                                                    if (micFifo.Count >= 2) {
+                                                        micL = micFifo.Dequeue();
+                                                        micR = micFifo.Dequeue();
+                                                    } else if (micFifo.Count == 1) {
+                                                        micL = micFifo.Dequeue();
+                                                        micR = micL;
+                                                    }
 
-                                                // Soft limiter (prevent harsh digital distortion)
-                                                if (outL > 1.0f) outL = 1.0f; else if (outL < -1.0f) outL = -1.0f;
-                                                if (outR > 1.0f) outR = 1.0f; else if (outR < -1.0f) outR = -1.0f;
+                                                    mixFloats[i * 4 + 0] = sysStereo[i * 2 + 0];
+                                                    mixFloats[i * 4 + 1] = sysStereo[i * 2 + 1];
+                                                    mixFloats[i * 4 + 2] = micL;
+                                                    mixFloats[i * 4 + 3] = micR;
+                                                }
 
-                                                mixFloats[i] = outL;
-                                                mixFloats[i + 1] = outR;
-                                            }
+                                                int bytesToWrite = quadSamples * 4;
+                                                Buffer.BlockCopy(mixFloats, 0, byteBuffer, 0, bytesToWrite);
+                                                try {
+                                                    pipe.Write(byteBuffer, 0, bytesToWrite);
+                                                    lastWriteTick = Stopwatch.GetTimestamp();
+                                                } catch {
+                                                    writeFailed = true;
+                                                }
+                                            } else {
+                                                int samples = (int)frames * 2; // Stereo output
+                                                if (mixFloats.Length < samples) {
+                                                    mixFloats = new float[samples * 2];
+                                                    byteBuffer = new byte[mixFloats.Length * 4];
+                                                }
 
-                                            int bytesToWrite = samples * 4;
-                                            Buffer.BlockCopy(mixFloats, 0, byteBuffer, 0, bytesToWrite);
-                                            try {
-                                                _pipeServer.Write(byteBuffer, 0, bytesToWrite);
-                                                lastWriteTick = Stopwatch.GetTimestamp();
-                                            } catch {
-                                                break;
+                                                if (isSysSilent) {
+                                                    Array.Clear(mixFloats, 0, samples);
+                                                } else {
+                                                    ExtractSystemSamples(pData, frames, sysChannels, sysBitsPerSample, sysIsFloat, curSysVol, mixFloats);
+                                                }
+
+                                                // Mix in microphone
+                                                for (int i = 0; i < samples; i += 2) {
+                                                    float micL = 0f;
+                                                    float micR = 0f;
+                                                    if (micFifo.Count >= 2) {
+                                                        micL = micFifo.Dequeue();
+                                                        micR = micFifo.Dequeue();
+                                                    } else if (micFifo.Count == 1) {
+                                                        micL = micFifo.Dequeue();
+                                                        micR = micL;
+                                                    }
+
+                                                    float outL = mixFloats[i] + micL;
+                                                    float outR = mixFloats[i + 1] + micR;
+
+                                                    // Soft limiter (prevent harsh digital distortion)
+                                                    if (outL > 1.0f) outL = 1.0f; else if (outL < -1.0f) outL = -1.0f;
+                                                    if (outR > 1.0f) outR = 1.0f; else if (outR < -1.0f) outR = -1.0f;
+
+                                                    mixFloats[i] = outL;
+                                                    mixFloats[i + 1] = outR;
+                                                }
+
+                                                int bytesToWrite = samples * 4;
+                                                Buffer.BlockCopy(mixFloats, 0, byteBuffer, 0, bytesToWrite);
+                                                try {
+                                                    pipe.Write(byteBuffer, 0, bytesToWrite);
+                                                    lastWriteTick = Stopwatch.GetTimestamp();
+                                                } catch {
+                                                    writeFailed = true;
+                                                }
                                             }
                                         }
-
+                                    } finally {
                                         loopCapture.ReleaseBuffer(frames);
                                     }
+
+                                    if (writeFailed) break;
                                 }
 
                                 if (loopCapture.GetNextPacketSize(out loopPkt) != 0) break;
@@ -494,7 +602,7 @@ namespace ClipFlow {
                             int bytesToWrite = quadSamples * 4;
                             Buffer.BlockCopy(mixFloats, 0, byteBuffer, 0, bytesToWrite);
                             try {
-                                _pipeServer.Write(byteBuffer, 0, bytesToWrite);
+                                pipe.Write(byteBuffer, 0, bytesToWrite);
                                 lastWriteTick = Stopwatch.GetTimestamp();
                             } catch {
                                 break;
@@ -524,7 +632,7 @@ namespace ClipFlow {
                             int bytesToWrite = synthSamples * 4;
                             Buffer.BlockCopy(mixFloats, 0, byteBuffer, 0, bytesToWrite);
                             try {
-                                _pipeServer.Write(byteBuffer, 0, bytesToWrite);
+                                pipe.Write(byteBuffer, 0, bytesToWrite);
                                 lastWriteTick = Stopwatch.GetTimestamp();
                             } catch {
                                 break;
@@ -536,6 +644,8 @@ namespace ClipFlow {
                     if (needsReset) {
                         ReleaseRenderAndLoop(ref renderClient, ref audioRender, ref loopClient, ref loopCapture, ref pSysFormat);
                         ReleaseMic(ref micClient, ref micCapture, ref pMicFormat);
+                        _micResamplePos = 0.0;
+                        _micHasPrev = false;
                         Thread.Sleep(200);
 
                         TryInitRenderAndLoop(enumerator, iidClient, iidRender, iidCapture, emptyGuid,
@@ -544,7 +654,7 @@ namespace ClipFlow {
 
                         if (MicEnabled && MicDeviceId != "none") {
                             TryInitMic(enumerator, MicDeviceId, iidClient, iidCapture, emptyGuid,
-                                ref micClient, ref micCapture, ref pMicFormat, ref micChannels, ref micBitsPerSample, ref micIsFloat);
+                                ref micClient, ref micCapture, ref pMicFormat, ref micChannels, ref micBitsPerSample, ref micIsFloat, ref micSampleRate);
                         }
 
                         needsReset = false;
@@ -561,13 +671,16 @@ namespace ClipFlow {
 
                 ReleaseRenderAndLoop(ref renderClient, ref audioRender, ref loopClient, ref loopCapture, ref pSysFormat);
                 ReleaseMic(ref micClient, ref micCapture, ref pMicFormat);
+                SafeReleaseCom(enumerator);
 
-                try {
+                lock (_pipeLock) {
                     if (_pipeServer != null) {
-                        _pipeServer.Dispose();
+                        try { _pipeServer.Dispose(); } catch { }
                         _pipeServer = null;
+                    } else if (pipe != null) {
+                        try { pipe.Dispose(); } catch { }
                     }
-                } catch { }
+                }
             }
         }
 
@@ -580,6 +693,10 @@ namespace ClipFlow {
         {
             try { if (renderClient != null) renderClient.Stop(); } catch { }
             try { if (loopClient != null) loopClient.Stop(); } catch { }
+            SafeReleaseCom(audioRender);
+            SafeReleaseCom(renderClient);
+            SafeReleaseCom(loopCapture);
+            SafeReleaseCom(loopClient);
             renderClient = null;
             audioRender = null;
             loopClient = null;
@@ -596,6 +713,8 @@ namespace ClipFlow {
             ref IntPtr pMicFormat)
         {
             try { if (micClient != null) micClient.Stop(); } catch { }
+            SafeReleaseCom(micCapture);
+            SafeReleaseCom(micClient);
             micClient = null;
             micCapture = null;
             if (pMicFormat != IntPtr.Zero) {
@@ -604,7 +723,7 @@ namespace ClipFlow {
             }
         }
 
-        private static bool TryInitRenderAndLoop(
+        private bool TryInitRenderAndLoop(
             IMMDeviceEnumerator enumerator,
             Guid iidClient,
             Guid iidRender,
@@ -620,14 +739,20 @@ namespace ClipFlow {
             ref int sysBitsPerSample,
             ref bool sysIsFloat)
         {
+            IMMDevice dev = null;
             try {
-                IMMDevice dev;
                 if (enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out dev) == 0 && dev != null) {
                     IntPtr pRenderClientObj;
                     if (dev.Activate(iidClient, 1, IntPtr.Zero, out pRenderClientObj) == 0 && pRenderClientObj != IntPtr.Zero) {
                         renderClient = (IAudioClient)Marshal.GetObjectForIUnknown(pRenderClientObj);
+                        Marshal.Release(pRenderClientObj);
+
                         if (renderClient.GetMixFormat(out pSysFormat) == 0 && pSysFormat != IntPtr.Zero) {
                             var wf = (WAVEFORMATEX)Marshal.PtrToStructure(pSysFormat, typeof(WAVEFORMATEX));
+                            if (wf.nSamplesPerSec > 0 && !_sampleRateDetected) {
+                                SampleRate = (int)wf.nSamplesPerSec;
+                                _sampleRateDetected = true;
+                            }
                             sysChannels = wf.nChannels;
                             sysBitsPerSample = wf.wBitsPerSample;
                             sysIsFloat = (wf.wFormatTag == 3 /* IEEE_FLOAT */ || wf.wFormatTag == 0xFFFE);
@@ -636,6 +761,7 @@ namespace ClipFlow {
                                 IntPtr pRender;
                                 if (renderClient.GetService(iidRender, out pRender) == 0 && pRender != IntPtr.Zero) {
                                     audioRender = (IAudioRenderClient)Marshal.GetObjectForIUnknown(pRender);
+                                    Marshal.Release(pRender);
                                     renderClient.GetBufferSize(out renderBufferSize);
                                     IntPtr pRData;
                                     if (audioRender.GetBuffer(renderBufferSize, out pRData) == 0) {
@@ -650,22 +776,28 @@ namespace ClipFlow {
                     IntPtr pLoopClientObj;
                     if (dev.Activate(iidClient, 1, IntPtr.Zero, out pLoopClientObj) == 0 && pLoopClientObj != IntPtr.Zero) {
                         loopClient = (IAudioClient)Marshal.GetObjectForIUnknown(pLoopClientObj);
+                        Marshal.Release(pLoopClientObj);
+
                         if (pSysFormat != IntPtr.Zero && loopClient.Initialize(0, AUDCLNT_STREAMFLAGS_LOOPBACK, 10000000, 0, pSysFormat, emptyGuid) == 0) {
                             IntPtr pCap;
                             if (loopClient.GetService(iidCapture, out pCap) == 0 && pCap != IntPtr.Zero) {
                                 loopCapture = (IAudioCaptureClient)Marshal.GetObjectForIUnknown(pCap);
+                                Marshal.Release(pCap);
                                 loopClient.Start();
                                 return true;
                             }
                         }
                     }
                 }
-            } catch { }
+            } catch {
+            } finally {
+                SafeReleaseCom(dev);
+            }
             ReleaseRenderAndLoop(ref renderClient, ref audioRender, ref loopClient, ref loopCapture, ref pSysFormat);
             return false;
         }
 
-        private static bool TryInitMic(
+        private bool TryInitMic(
             IMMDeviceEnumerator enumerator,
             string micDeviceId,
             Guid iidClient,
@@ -676,10 +808,11 @@ namespace ClipFlow {
             ref IntPtr pMicFormat,
             ref int micChannels,
             ref int micBitsPerSample,
-            ref bool micIsFloat)
+            ref bool micIsFloat,
+            ref int micSampleRate)
         {
+            IMMDevice micDev = null;
             try {
-                IMMDevice micDev = null;
                 if (!string.IsNullOrEmpty(micDeviceId) && micDeviceId != "default" && micDeviceId != "none") {
                     try {
                         enumerator.GetDevice(micDeviceId, out micDev);
@@ -698,16 +831,20 @@ namespace ClipFlow {
                     IntPtr pMicClientObj;
                     if (micDev.Activate(iidClient, 1, IntPtr.Zero, out pMicClientObj) == 0 && pMicClientObj != IntPtr.Zero) {
                         micClient = (IAudioClient)Marshal.GetObjectForIUnknown(pMicClientObj);
+                        Marshal.Release(pMicClientObj);
+
                         if (micClient.GetMixFormat(out pMicFormat) == 0 && pMicFormat != IntPtr.Zero) {
                             var mwf = (WAVEFORMATEX)Marshal.PtrToStructure(pMicFormat, typeof(WAVEFORMATEX));
                             micChannels = mwf.nChannels;
                             micBitsPerSample = mwf.wBitsPerSample;
                             micIsFloat = (mwf.wFormatTag == 3 || mwf.wFormatTag == 0xFFFE);
+                            micSampleRate = mwf.nSamplesPerSec > 0 ? (int)mwf.nSamplesPerSec : SampleRate;
 
                             if (micClient.Initialize(0, 0, 10000000, 0, pMicFormat, emptyGuid) == 0) {
                                 IntPtr pCap;
                                 if (micClient.GetService(iidCapture, out pCap) == 0 && pCap != IntPtr.Zero) {
                                     micCapture = (IAudioCaptureClient)Marshal.GetObjectForIUnknown(pCap);
+                                    Marshal.Release(pCap);
                                     micClient.Start();
                                     return true;
                                 }
@@ -715,7 +852,10 @@ namespace ClipFlow {
                         }
                     }
                 }
-            } catch { }
+            } catch {
+            } finally {
+                SafeReleaseCom(micDev);
+            }
             ReleaseMic(ref micClient, ref micCapture, ref pMicFormat);
             return false;
         }
@@ -790,22 +930,27 @@ namespace ClipFlow {
             int channels,
             int bitsPerSample,
             bool isFloat,
+            int micSampleRate,
             float volume,
             Queue<float> fifo)
         {
             if (frames == 0) return;
             int totalRawSamples = (int)frames * channels;
+            int stereoCount = (int)frames * 2;
+            if (_micStereoScratch.Length < stereoCount) {
+                _micStereoScratch = new float[stereoCount * 2];
+            }
 
             if (isFloat && bitsPerSample == 32) {
                 if (_micTempFloats.Length < totalRawSamples) {
                     _micTempFloats = new float[totalRawSamples * 2];
                 }
                 Marshal.Copy(pData, _micTempFloats, 0, totalRawSamples);
-                for (int i = 0; i < frames; i++) {
+                for (int i = 0; i < (int)frames; i++) {
                     float sL = _micTempFloats[i * channels] * volume;
                     float sR = channels > 1 ? _micTempFloats[i * channels + 1] * volume : sL;
-                    fifo.Enqueue(sL);
-                    fifo.Enqueue(sR);
+                    _micStereoScratch[i * 2] = sL;
+                    _micStereoScratch[i * 2 + 1] = sR;
                 }
             } else if (bitsPerSample == 16) {
                 if (_micTempShorts.Length < totalRawSamples) {
@@ -813,11 +958,11 @@ namespace ClipFlow {
                 }
                 Marshal.Copy(pData, _micTempShorts, 0, totalRawSamples);
                 const float inv16 = 1.0f / 32768.0f;
-                for (int i = 0; i < frames; i++) {
+                for (int i = 0; i < (int)frames; i++) {
                     float sL = (_micTempShorts[i * channels] * inv16) * volume;
                     float sR = channels > 1 ? (_micTempShorts[i * channels + 1] * inv16) * volume : sL;
-                    fifo.Enqueue(sL);
-                    fifo.Enqueue(sR);
+                    _micStereoScratch[i * 2] = sL;
+                    _micStereoScratch[i * 2 + 1] = sR;
                 }
             } else if (bitsPerSample == 24) {
                 int byteCount = totalRawSamples * 3;
@@ -827,7 +972,7 @@ namespace ClipFlow {
                 Marshal.Copy(pData, _micTempBytes, 0, byteCount);
                 const float inv24 = 1.0f / 8388608.0f;
                 int idx = 0;
-                for (int i = 0; i < frames; i++) {
+                for (int i = 0; i < (int)frames; i++) {
                     int b0 = _micTempBytes[idx++]; int b1 = _micTempBytes[idx++]; int b2 = (sbyte)_micTempBytes[idx++];
                     int rawL = (b2 << 16) | (b1 << 8) | b0;
                     float sL = (rawL * inv24) * volume;
@@ -837,14 +982,55 @@ namespace ClipFlow {
                         int rawR = (rb2 << 16) | (rb1 << 8) | rb0;
                         sR = (rawR * inv24) * volume;
                     }
-                    fifo.Enqueue(sL);
-                    fifo.Enqueue(sR);
+                    _micStereoScratch[i * 2] = sL;
+                    _micStereoScratch[i * 2 + 1] = sR;
                 }
             } else {
-                for (int i = 0; i < frames * 2; i++) {
-                    fifo.Enqueue(0f);
-                }
+                Array.Clear(_micStereoScratch, 0, stereoCount);
             }
+
+            if (micSampleRate <= 0 || micSampleRate == SampleRate) {
+                for (int i = 0; i < stereoCount; i++) {
+                    fifo.Enqueue(_micStereoScratch[i]);
+                }
+                _micPrevL = _micStereoScratch[stereoCount - 2];
+                _micPrevR = _micStereoScratch[stereoCount - 1];
+                _micHasPrev = true;
+                _micResamplePos = 0.0;
+                return;
+            }
+
+            // Lightweight continuous linear resampling when mic sample rate differs from system rate
+            double step = (double)micSampleRate / (double)SampleRate;
+            int n = (int)frames;
+
+            while (_micResamplePos < 0.0) {
+                double frac = _micResamplePos + 1.0;
+                float l0 = _micHasPrev ? _micPrevL : _micStereoScratch[0];
+                float r0 = _micHasPrev ? _micPrevR : _micStereoScratch[1];
+                float l1 = _micStereoScratch[0];
+                float r1 = _micStereoScratch[1];
+                fifo.Enqueue((float)(l0 + (l1 - l0) * frac));
+                fifo.Enqueue((float)(r0 + (r1 - r0) * frac));
+                _micResamplePos += step;
+            }
+
+            while (_micResamplePos < (n - 1)) {
+                int i0 = (int)_micResamplePos;
+                double frac = _micResamplePos - i0;
+                float l0 = _micStereoScratch[i0 * 2];
+                float r0 = _micStereoScratch[i0 * 2 + 1];
+                float l1 = _micStereoScratch[(i0 + 1) * 2];
+                float r1 = _micStereoScratch[(i0 + 1) * 2 + 1];
+                fifo.Enqueue((float)(l0 + (l1 - l0) * frac));
+                fifo.Enqueue((float)(r0 + (r1 - r0) * frac));
+                _micResamplePos += step;
+            }
+
+            _micPrevL = _micStereoScratch[(n - 1) * 2];
+            _micPrevR = _micStereoScratch[(n - 1) * 2 + 1];
+            _micHasPrev = true;
+            _micResamplePos -= n;
         }
 
         public void Dispose() {

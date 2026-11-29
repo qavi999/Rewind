@@ -115,31 +115,81 @@ namespace ClipFlow {
                     mod |= MOD_SHIFT;
                 } else if (p == "WIN" || p == "WINDOWS" || p == "SUPER") {
                     mod |= MOD_WIN;
-                } else if (p.StartsWith("F") && p.Length >= 2 && p.Length <= 3) {
-                    int fNum;
-                    if (int.TryParse(p.Substring(1), out fNum) && fNum >= 1 && fNum <= 24) {
-                        keyVk = (uint)(0x70 + (fNum - 1)); // 0x70 is VK_F1
+                } else {
+                    uint parsedKey = 0;
+                    if (p.StartsWith("F") && p.Length >= 2 && p.Length <= 3) {
+                        int fNum;
+                        if (int.TryParse(p.Substring(1), out fNum) && fNum >= 1 && fNum <= 24) {
+                            parsedKey = (uint)(0x70 + (fNum - 1)); // 0x70 is VK_F1
+                        }
+                    } else if (p.Length == 2 && p[0] == 'D' && p[1] >= '0' && p[1] <= '9') {
+                        parsedKey = (uint)p[1];
+                    } else if (p.StartsWith("NUMPAD") && p.Length == 7 && p[6] >= '0' && p[6] <= '9') {
+                        parsedKey = (uint)(0x60 + (p[6] - '0'));
+                    } else if (p == "INSERT" || p == "INS") {
+                        parsedKey = 0x2D;
+                    } else if (p == "DELETE" || p == "DEL") {
+                        parsedKey = 0x2E;
+                    } else if (p == "HOME") {
+                        parsedKey = 0x24;
+                    } else if (p == "END") {
+                        parsedKey = 0x23;
+                    } else if (p == "PAGEUP" || p == "PGUP") {
+                        parsedKey = 0x21;
+                    } else if (p == "PAGEDOWN" || p == "PGDN") {
+                        parsedKey = 0x22;
+                    } else if (p == "PAUSE") {
+                        parsedKey = 0x13;
+                    } else if (p == "PRINTSCREEN" || p == "PRTSC" || p == "SNAPSHOT") {
+                        parsedKey = 0x2C;
+                    } else if (p == "SPACE" || p == "SPACEBAR") {
+                        parsedKey = 0x20;
+                    } else if (p == "ENTER" || p == "RETURN") {
+                        parsedKey = 0x0D;
+                    } else if (p == "TAB") {
+                        parsedKey = 0x09;
+                    } else if (p == "ESC" || p == "ESCAPE") {
+                        parsedKey = 0x1B;
+                    } else if (p == "BACKSPACE" || p == "BACK") {
+                        parsedKey = 0x08;
+                    } else if (p == "UP") {
+                        parsedKey = 0x26;
+                    } else if (p == "DOWN") {
+                        parsedKey = 0x28;
+                    } else if (p == "LEFT") {
+                        parsedKey = 0x25;
+                    } else if (p == "RIGHT") {
+                        parsedKey = 0x27;
+                    } else if (p == "`" || p == "~" || p == "OEM3" || p == "OEMTILDE") {
+                        parsedKey = 0xC0;
+                    } else if (p == "-" || p == "OEMMINUS") {
+                        parsedKey = 0xBD;
+                    } else if (p == "=" || p == "OEMPLUS") {
+                        parsedKey = 0xBB;
+                    } else if (p == "[" || p == "OEMOPENBRACKETS") {
+                        parsedKey = 0xDB;
+                    } else if (p == "]" || p == "OEMCLOSEBRACKETS") {
+                        parsedKey = 0xDD;
+                    } else if (p == ";" || p == "OEMSEMICOLON") {
+                        parsedKey = 0xBA;
+                    } else if (p == "'" || p == "OEMQUOTES") {
+                        parsedKey = 0xDE;
+                    } else if (p == "," || p == "OEMCOMMA") {
+                        parsedKey = 0xBC;
+                    } else if (p == "." || p == "OEMPERIOD") {
+                        parsedKey = 0xBE;
+                    } else if (p == "/" || p == "OEMQUESTION") {
+                        parsedKey = 0xBF;
+                    } else if (p == "\\" || p == "OEMPIPE") {
+                        parsedKey = 0xDC;
+                    } else if (p.Length == 1 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= '0' && p[0] <= '9'))) {
+                        parsedKey = (uint)p[0];
                     }
-                } else if (p == "INSERT" || p == "INS") {
-                    keyVk = 0x2D;
-                } else if (p == "DELETE" || p == "DEL") {
-                    keyVk = 0x2E;
-                } else if (p == "HOME") {
-                    keyVk = 0x24;
-                } else if (p == "END") {
-                    keyVk = 0x23;
-                } else if (p == "PAGEUP" || p == "PGUP") {
-                    keyVk = 0x21;
-                } else if (p == "PAGEDOWN" || p == "PGDN") {
-                    keyVk = 0x22;
-                } else if (p == "PAUSE") {
-                    keyVk = 0x13;
-                } else if (p == "PRINTSCREEN" || p == "PRTSC" || p == "SNAPSHOT") {
-                    keyVk = 0x2C;
-                } else if (p == "SPACE" || p == "SPACEBAR") {
-                    keyVk = 0x20;
-                } else if (p.Length == 1 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= '0' && p[0] <= '9'))) {
-                    keyVk = (uint)p[0];
+
+                    if (parsedKey == 0 || keyVk != 0) {
+                        return false;
+                    }
+                    keyVk = parsedKey;
                 }
             }
 

@@ -14,7 +14,7 @@ use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use crate::settings;
 use crate::types::AppSettings;
 
-static CLIP_WAV_DEFAULT: &[u8] = include_bytes!("../../src/clip.wav");
+static CLIP_WAV_DEFAULT: &[u8] = include_bytes!("../assets/clip.wav");
 
 struct SoundBank {
     default_wav: Vec<u8>,

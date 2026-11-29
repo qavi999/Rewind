@@ -8,16 +8,14 @@ bin/
 obj/
 backups/
 src-rust/target/
-src/linux/
+src/
 *.exe
 *.dll
 *.pdb
 *.msi
 
-# Allow source icon & compressed core tool
-!src/app.ico
+# Allow compressed core tool
 !tools/ffmpeg.gz
-!src/clip.wav
 
 # User recordings & video clips
 clips/

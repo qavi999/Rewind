@@ -1,4 +1,2 @@
-# Exclude legacy C# sources and vendored crates from GitHub language stats
-src/*.cs linguist-vendored
-src/*.ps1 linguist-vendored
+# Exclude vendored WebView2 wrapper crates from GitHub Linguist stats
 src-rust/vendor/** linguist-vendored

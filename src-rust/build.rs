@@ -25,8 +25,8 @@ fn find_windres() -> String {
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=assets/logo.png");
+    println!("cargo:rerun-if-changed=assets/clip.wav");
     println!("cargo:rerun-if-changed=../tools/ffmpeg.gz");
-    println!("cargo:rerun-if-changed=../src/clip.wav");
     println!("cargo:rerun-if-changed=ui/index.html");
     println!("cargo:rerun-if-changed=ui/styles.css");
     println!("cargo:rerun-if-changed=ui/app.js");

@@ -8,7 +8,7 @@ bin/
 obj/
 backups/
 src-rust/target/
-src/
+/src/
 *.exe
 *.dll
 *.pdb

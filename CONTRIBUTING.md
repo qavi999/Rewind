@@ -8,7 +8,8 @@
 ## Building & Testing
 Requires Rust (`x86_64-pc-windows-gnullvm`) and LLVM-MinGW (`windres` + `dlltool`):
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "src-rust\build-rust.ps1"
+cd src-rust
+cargo run --release --bin dist
 ```
 
 ## Reporting Issues

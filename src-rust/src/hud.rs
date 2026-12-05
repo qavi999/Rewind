@@ -1,9 +1,9 @@
-use std::ffi::OsStr;
+use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::Once;
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Mutex, Once};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -36,6 +36,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static REGISTER_CLASS_ONCE: Once = Once::new();
 static CURRENT_HUD_HWND: AtomicIsize = AtomicIsize::new(0);
+static HUD_GENERATION: AtomicU64 = AtomicU64::new(0);
+static HUD_CREATION_LOCK: Mutex<()> = Mutex::new(());
 
 struct ToastPayload {
     title: String,
@@ -95,6 +97,7 @@ pub fn show_toast(
     is_dark: bool,
     saved_label: &str,
 ) {
+    let my_gen = HUD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let prev = CURRENT_HUD_HWND.swap(0, Ordering::SeqCst);
     if prev != 0 {
         unsafe {
@@ -125,6 +128,7 @@ pub fn show_toast(
         let win_name = to_wide("Rewind HUD");
 
         let dpi = payload.dpi;
+        let is_dark = payload.is_dark;
         let width = scale(344, dpi);
         let height = scale(66, dpi);
         let margin_r = scale(18, dpi);
@@ -148,33 +152,39 @@ pub fn show_toast(
             (CW_USEDEFAULT, CW_USEDEFAULT)
         };
 
-        let boxed = Box::new(payload);
-        let raw_ptr = Box::into_raw(boxed);
-
-        let hwnd = match CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(win_name.as_ptr()),
-            WS_POPUP,
-            x,
-            y,
-            width,
-            height,
-            None,
-            None,
-            hmodule,
-            Some(raw_ptr as *const _),
-        ) {
-            Ok(h) => h,
-            Err(_) => {
-                drop(Box::from_raw(raw_ptr));
+        let hwnd = {
+            let _create_guard = HUD_CREATION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if HUD_GENERATION.load(Ordering::SeqCst) != my_gen {
                 return;
             }
+            let stale = CURRENT_HUD_HWND.swap(0, Ordering::SeqCst);
+            if stale != 0 {
+                let _ = PostMessageW(HWND(stale as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+
+            let mut payload_slot: Option<Box<ToastPayload>> = Some(Box::new(payload));
+            let Ok(h) = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(win_name.as_ptr()),
+                WS_POPUP,
+                x,
+                y,
+                width,
+                height,
+                None,
+                None,
+                hmodule,
+                Some((&mut payload_slot as *mut Option<Box<ToastPayload>>).cast::<c_void>()),
+            ) else {
+                // `payload_slot` automatically drops here if WM_NCCREATE did not `.take()` it.
+                return;
+            };
+            CURRENT_HUD_HWND.store(h.0 as isize, Ordering::SeqCst);
+            h
         };
 
-        CURRENT_HUD_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
-
-        let dark_val: i32 = if (*raw_ptr).is_dark { 1 } else { 0 };
+        let dark_val: i32 = if is_dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -182,23 +192,26 @@ pub fn show_toast(
             std::mem::size_of::<i32>() as u32,
         );
         let corner = DWMWCP_ROUND.0;
-        let _ = DwmSetWindowAttribute(
+        let dwm_rounded = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &corner as *const i32 as *const _,
             std::mem::size_of::<i32>() as u32,
-        );
+        )
+        .is_ok();
 
-        let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, scale(12, dpi), scale(12, dpi));
-        if !rgn.is_invalid() {
-            let _ = SetWindowRgn(hwnd, rgn, true);
+        if !dwm_rounded {
+            let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, scale(12, dpi), scale(12, dpi));
+            if !rgn.is_invalid() && SetWindowRgn(hwnd, rgn, true) == 0 {
+                let _ = DeleteObject(rgn);
+            }
         }
 
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetTimer(hwnd, HUD_TIMER_ID, HUD_DURATION_MS, None);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -209,8 +222,9 @@ fn open_clip_in_explorer(clip_path: &str) {
     if clip_path.is_empty() {
         return;
     }
+    let clean_path = clip_path.replace('/', "\\").replace('"', "");
     let _ = Command::new("explorer.exe")
-        .raw_arg(format!("/select,\"{}\"", clip_path))
+        .raw_arg(format!("/select,\"{}\"", clean_path))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
@@ -224,7 +238,12 @@ unsafe extern "system" fn hud_wnd_proc(
     match msg {
         WM_NCCREATE => {
             let cs = &*(lparam.0 as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            let slot_ptr = cs.lpCreateParams as *mut Option<Box<ToastPayload>>;
+            if !slot_ptr.is_null() {
+                if let Some(boxed) = (*slot_ptr).take() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
+                }
+            }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_PAINT => {

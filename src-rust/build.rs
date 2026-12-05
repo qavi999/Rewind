@@ -3,6 +3,34 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn find_llvm_mingw_bin() -> Option<PathBuf> {
+    let local_app = env::var_os("LOCALAPPDATA")?;
+    let pkg_root = PathBuf::from(local_app)
+        .join("Microsoft")
+        .join("WinGet")
+        .join("Packages");
+    let entries = fs::read_dir(pkg_root).ok()?;
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("MartinStorsjo.LLVM-MinGW")
+        {
+            if let Ok(sub) = fs::read_dir(entry.path()) {
+                for s in sub.flatten() {
+                    let bin = s.path().join("bin");
+                    if bin.join("x86_64-w64-mingw32-windres.exe").exists()
+                        || bin.join("windres.exe").exists()
+                    {
+                        return Some(bin);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn find_windres() -> String {
     let candidates = [
         "x86_64-w64-mingw32-windres",
@@ -19,6 +47,14 @@ fn find_windres() -> String {
             }
         }
     }
+    if let Some(bin) = find_llvm_mingw_bin() {
+        for exe in ["x86_64-w64-mingw32-windres.exe", "windres.exe", "llvm-windres.exe"] {
+            let full = bin.join(exe);
+            if full.exists() {
+                return full.to_string_lossy().to_string();
+            }
+        }
+    }
     "x86_64-w64-mingw32-windres".to_string()
 }
 
@@ -27,9 +63,6 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/logo.png");
     println!("cargo:rerun-if-changed=assets/clip.wav");
     println!("cargo:rerun-if-changed=../tools/ffmpeg.gz");
-    println!("cargo:rerun-if-changed=ui/index.html");
-    println!("cargo:rerun-if-changed=ui/styles.css");
-    println!("cargo:rerun-if-changed=ui/app.js");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -40,8 +73,8 @@ fn main() {
         r#"1 ICON "{ico_rc}"
 
 1 VERSIONINFO
-FILEVERSION 0,3,0,0
-PRODUCTVERSION 0,3,0,0
+FILEVERSION 0,4,0,0
+PRODUCTVERSION 0,4,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -54,11 +87,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Rewind"
             VALUE "FileDescription", "Rewind - Replay Buffer & Clipping"
-            VALUE "FileVersion", "0.3.0.0"
+            VALUE "FileVersion", "0.4.0.0"
             VALUE "InternalName", "Rewind"
             VALUE "OriginalFilename", "Rewind.exe"
             VALUE "ProductName", "Rewind"
-            VALUE "ProductVersion", "0.3.0.0"
+            VALUE "ProductVersion", "0.4.0.0"
         END
     END
     BLOCK "VarFileInfo"

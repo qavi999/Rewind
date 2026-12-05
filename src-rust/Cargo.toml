@@ -1,11 +1,24 @@
 [package]
 name = "rewind"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
+default-run = "rewind"
+
+[[bin]]
+name = "rewind"
+path = "src/main.rs"
+
+[[bin]]
+name = "dist"
+path = "src/bin/dist.rs"
 
 [dependencies]
-wry = "0.50"
-tao = "0.32"
+egui = "0.38"
+egui_glow = { version = "0.38", features = ["winit"] }
+winit = { version = "0.30", features = ["rwh_06"] }
+glutin = "0.32"
+glutin-winit = "0.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tray-icon = "0.20"
 rfd = "0.15"
 flate2 = "1"
@@ -24,6 +37,7 @@ windows = { version = "0.58", features = [
     "Win32_System_Power",
     "Win32_System_RemoteDesktop",
     "Win32_System_LibraryLoader",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_UI_WindowsAndMessaging",
@@ -40,6 +54,3 @@ windows = { version = "0.58", features = [
 opt-level = 3
 lto = "thin"
 strip = "symbols"
-
-[patch.crates-io]
-webview2-com-sys = { path = "vendor/webview2-com-sys" }

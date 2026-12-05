@@ -236,6 +236,7 @@ fn next_fallback_encoder(ffmpeg_path: Option<&Path>, current: &str) -> String {
 }
 
 fn kill_stale_ffmpeg_processes(current_pid: Option<u32>) {
+    let my_pid = std::process::id();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap.is_invalid() || snap.0.is_null() {
@@ -265,7 +266,10 @@ fn kill_stale_ffmpeg_processes(current_pid: Option<u32>) {
                 let exe_name = String::from_utf16_lossy(&pe.sz_exe_file[..len]);
                 let pid = pe.th32_process_id;
 
-                if exe_name.eq_ignore_ascii_case("ffmpeg.exe") && Some(pid) != current_pid {
+                if exe_name.eq_ignore_ascii_case("ffmpeg.exe")
+                    && Some(pid) != current_pid
+                    && pe.th32_parent_process_id != my_pid
+                {
                     if let Ok(proc_h) = OpenProcess(
                         PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
                         false,
@@ -311,6 +315,7 @@ struct EngineState {
     ffmpeg_child: Option<Child>,
     audio_server: Option<WasapiLoopbackServer>,
     is_recording: bool,
+    is_starting: bool,
     is_saving: bool,
     status_text: String,
     resolved_ffmpeg_path: Option<PathBuf>,
@@ -368,6 +373,7 @@ impl BufferEngine {
                 ffmpeg_child: None,
                 audio_server: None,
                 is_recording: false,
+                is_starting: false,
                 is_saving: false,
                 status_text: "Bufor zatrzymany".to_string(),
                 resolved_ffmpeg_path: None,
@@ -412,6 +418,10 @@ impl BufferEngine {
     }
 
     pub fn start(&self) {
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.settings.buffer_active = true;
+        }
         start_internal(&self.inner);
     }
 
@@ -476,15 +486,31 @@ impl BufferEngine {
         }
 
         if needs_restart {
-            let active = {
-                let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.settings.buffer_active && !st.disposed
-            };
-            if active {
-                self.restart();
-            } else {
-                self.stop();
-            }
+            let inner_bg = Arc::clone(&self.inner);
+            thread::spawn(move || {
+                {
+                    let _op = inner_bg
+                        .start_stop_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    {
+                        let mut st = inner_bg.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.is_stopping = true;
+                    }
+                    stop_internal(&inner_bg, true);
+                    let active_after = {
+                        let mut st = inner_bg.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.status_text = "Bufor zatrzymany".to_string();
+                        st.is_stopping = false;
+                        st.settings.buffer_active && !st.is_session_locked && !st.disposed
+                    };
+                    if !active_after {
+                        notify_status(&inner_bg, false, "Bufor zatrzymany");
+                        return;
+                    }
+                }
+                start_internal(&inner_bg);
+            });
         }
     }
 
@@ -1028,22 +1054,53 @@ fn clean_buffer_dir(buffer_dir: &Path) {
     }
 }
 
+struct StartingGuard<'a>(&'a EngineInner);
+impl Drop for StartingGuard<'_> {
+    fn drop(&mut self) {
+        let mut st = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.is_starting = false;
+    }
+}
+
+fn clean_buffer_dir_when_idle(inner: &EngineInner) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let saving = {
+            let st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.is_saving
+        };
+        if !saving {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    clean_buffer_dir(&inner.buffer_dir);
+}
+
 fn start_internal(inner: &Arc<EngineInner>) {
     let _op = inner.start_stop_lock.lock().unwrap_or_else(|e| e.into_inner());
 
     {
-        let st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.is_recording || st.is_session_locked || st.disposed {
+        let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.settings.buffer_active
+            || st.is_recording
+            || st.is_starting
+            || st.is_session_locked
+            || st.is_stopping
+            || st.disposed
+        {
             return;
         }
+        st.is_starting = true;
     }
+    let _starting_guard = StartingGuard(inner);
 
     let current_pid = {
         let st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.ffmpeg_child.as_ref().map(|c| c.id())
     };
     kill_stale_ffmpeg_processes(current_pid);
-    clean_buffer_dir(&inner.buffer_dir);
+    clean_buffer_dir_when_idle(inner);
 
     let Some(ffmpeg_path) = find_or_extract_ffmpeg(inner) else {
         {
@@ -1056,7 +1113,12 @@ fn start_internal(inner: &Arc<EngineInner>) {
 
     let (settings_snap, active_encoder, use_ddagrab_flag) = {
         let st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.is_recording || st.is_session_locked || st.disposed {
+        if !st.settings.buffer_active
+            || st.is_recording
+            || st.is_session_locked
+            || st.is_stopping
+            || st.disposed
+        {
             return;
         }
         (
@@ -1096,10 +1158,12 @@ fn start_internal(inner: &Arc<EngineInner>) {
         bitrate = format!("{}M", v);
         v
     } else {
+        bitrate = "12M".to_string();
         12
     };
     if bit_mb <= 0 {
         bit_mb = 12;
+        bitrate = "12M".to_string();
     }
     let maxrate = format!("{}M", bit_mb + 4);
     let bufsize = format!("{}M", (bit_mb / 2).max(4));
@@ -1457,7 +1521,7 @@ fn stop_internal(inner: &EngineInner, clean_buffer: bool) {
     }
 
     if clean_buffer {
-        clean_buffer_dir(&inner.buffer_dir);
+        clean_buffer_dir_when_idle(inner);
     }
 }
 
@@ -1480,7 +1544,11 @@ fn watchdog_loop(inner: Arc<EngineInner>) {
             if st.disposed {
                 break;
             }
-            if st.settings.buffer_active && !st.is_session_locked && !st.is_stopping && !st.is_saving
+            if st.settings.buffer_active
+                && !st.is_session_locked
+                && !st.is_stopping
+                && !st.is_saving
+                && !st.is_starting
             {
                 let exited = match st.ffmpeg_child.as_mut() {
                     Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
@@ -1536,7 +1604,7 @@ fn watchdog_loop(inner: Arc<EngineInner>) {
                         .map(|t| t.elapsed() > Duration::from_secs(8))
                         .unwrap_or(false)
                 {
-                    if is_buffer_stalled(&inner.buffer_dir) {
+                    if is_buffer_stalled(&inner.buffer_dir, st.record_start_time) {
                         stall_detected = true;
                     } else {
                         trim_ring_buffer(&inner.buffer_dir, &st.settings);
@@ -1560,18 +1628,33 @@ fn watchdog_loop(inner: Arc<EngineInner>) {
         }
 
         if stall_detected || restart_needed {
+            let mut should_restart = false;
             {
                 let _op = inner.start_stop_lock.lock().unwrap_or_else(|e| e.into_inner());
-                stop_internal(&inner, true);
+                let ok_to_stop = {
+                    let st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.settings.buffer_active
+                        && !st.is_session_locked
+                        && !st.is_stopping
+                        && !st.is_saving
+                        && !st.is_starting
+                        && !st.disposed
+                };
+                if ok_to_stop {
+                    stop_internal(&inner, true);
+                    should_restart = true;
+                }
             }
-            if restart_needed {
-                let guard = inner.watchdog_mu.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = inner
-                    .watchdog_cv
-                    .wait_timeout(guard, Duration::from_millis(1200));
-            }
-            if !inner.stop_signal.load(Ordering::Relaxed) {
-                start_internal(&inner);
+            if should_restart {
+                if restart_needed {
+                    let guard = inner.watchdog_mu.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = inner
+                        .watchdog_cv
+                        .wait_timeout(guard, Duration::from_millis(1200));
+                }
+                if !inner.stop_signal.load(Ordering::Relaxed) {
+                    start_internal(&inner);
+                }
             }
         }
 
@@ -1582,7 +1665,7 @@ fn watchdog_loop(inner: Arc<EngineInner>) {
     }
 }
 
-fn is_buffer_stalled(buffer_dir: &Path) -> bool {
+fn is_buffer_stalled(buffer_dir: &Path, record_start_time: Option<Instant>) -> bool {
     let Ok(rd) = fs::read_dir(buffer_dir) else {
         return false;
     };
@@ -1599,10 +1682,15 @@ fn is_buffer_stalled(buffer_dir: &Path) -> bool {
             }
         }
     }
-    newest_mtime
-        .and_then(|t| t.elapsed().ok())
-        .map(|d| d > Duration::from_secs(10))
-        .unwrap_or(false)
+    match newest_mtime {
+        Some(t) => t
+            .elapsed()
+            .map(|d| d > Duration::from_secs(10))
+            .unwrap_or(false),
+        None => record_start_time
+            .map(|s| s.elapsed() > Duration::from_secs(10))
+            .unwrap_or(false),
+    }
 }
 
 fn trim_ring_buffer(buffer_dir: &Path, settings: &AppSettings) {
@@ -2065,5 +2153,15 @@ mod tests {
         assert!(h1.bytes().all(|b| b.is_ascii_hexdigit()));
         let h2 = compute_fnv1a_thumb_hash("c:\\videos\\rewind\\clip.mp4", 1024, 133_000_000_000_000_000);
         assert_eq!(h1, h2);
+    }
+
+    #[test]
+    fn buffer_stall_detection_catches_zero_segment_hangs() {
+        let dir = std::env::temp_dir().join(format!("rewind_stall_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        assert!(!is_buffer_stalled(&dir, Some(Instant::now())));
+        let old = Instant::now() - Duration::from_secs(12);
+        assert!(is_buffer_stalled(&dir, Some(old)));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

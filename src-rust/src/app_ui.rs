@@ -1,36 +1,43 @@
-use std::borrow::Cow;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
-use tao::dpi::LogicalSize;
-use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::WindowExtWindows;
-use tao::window::{Icon as TaoIcon, WindowBuilder};
+use egui::ColorImage;
+use egui_glow::glow;
+use glutin::context::NotCurrentGlContext as _;
+use glutin::display::{GetGlDisplay as _, GlDisplay as _};
+use glutin::prelude::GlSurface as _;
 use tray_icon::menu::MenuEvent;
-use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+use tray_icon::{MouseButton as TrayMouseButton, MouseButtonState as TrayMouseButtonState, TrayIconEvent};
 use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, RegisterHotKey, ReleaseCapture, UnregisterHotKey,
+    RegisterHotKey, ReleaseCapture, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, GWLP_WNDPROC, HTCAPTION, SW_RESTORE, SW_SHOW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_CLOSE, WM_DISPLAYCHANGE, WM_HOTKEY,
+    CallWindowProcW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
+    GWLP_WNDPROC, HTCAPTION, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DISPLAYCHANGE, WM_HOTKEY,
     WM_NCLBUTTONDOWN, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDPROC,
 };
-use wry::http::{Response, StatusCode};
-use wry::{WebContext, WebViewBuilder};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+use winit::window::{CursorIcon, Icon as WinitIcon, ResizeDirection, Window, WindowAttributes, WindowId};
 
 use crate::engine::BufferEngine;
+use crate::gdrive::{clip_sync_key, parse_client_secret_json, GdriveManager, GdriveSnapshot};
+use crate::theme::{apply_egui_visuals, palette};
 use crate::tray::{TrayAction, TrayController};
-use crate::types::{AppSettings, AppStateSnapshot, BackendEvent, SystemStatus};
+use crate::types::{AppSettings, BackendEvent, ClipItem, EngineStatus, SystemStatus};
+use crate::ui_views::{render_app, ToastMode, UiAction, UiState, ViewSnapshot};
 use crate::{hud, i18n, native, settings as cfg, sound};
 
 const HOTKEY_ID: i32 = 9001;
@@ -41,11 +48,7 @@ const PBT_APMSUSPEND: u32 = 0x0004;
 const PBT_APMRESUMESUSPEND: u32 = 0x0007;
 const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
 
-static INDEX_HTML: &[u8] = include_bytes!("../ui/index.html");
-static STYLES_CSS: &[u8] = include_bytes!("../ui/styles.css");
-static APP_JS: &[u8] = include_bytes!("../ui/app.js");
 static LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
-static APP_ICO: &[u8] = include_bytes!("../assets/app.ico");
 
 static OLD_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static SHOWME_MSG_ID: AtomicIsize = AtomicIsize::new(0);
@@ -54,8 +57,8 @@ static HOOK_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
 
 #[derive(Debug)]
 enum UserEvent {
+    Redraw(Duration),
     Backend(BackendEvent),
-    Ipc(String),
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Hotkey(i32),
@@ -63,11 +66,1069 @@ enum UserEvent {
     PowerSuspend,
     PowerResume,
     DisplayChanged,
+    DisplayRestartDebounced(u64),
     HideToTray,
     RetryTray(u8),
     TrimDone(Result<String, String>),
     PickedFolder(Option<PathBuf>),
     PickedCustomSound(Option<PathBuf>),
+    PickedClientSecretJson(Option<PathBuf>),
+    GdriveUpdated,
+    ThumbDecoded { hash: String, image: ColorImage },
+}
+
+struct GlutinWindowContext {
+    window: Window,
+    gl_context: glutin::context::PossiblyCurrentContext,
+    #[allow(dead_code)]
+    gl_display: glutin::display::Display,
+    gl_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
+}
+
+impl GlutinWindowContext {
+    unsafe fn new(event_loop: &ActiveEventLoop) -> Self {
+        let win_attrs = WindowAttributes::default()
+            .with_title("Rewind")
+            .with_decorations(false)
+            .with_resizable(true)
+            .with_inner_size(LogicalSize::new(1040.0, 660.0))
+            .with_min_inner_size(LogicalSize::new(900.0, 580.0))
+            .with_visible(false)
+            .with_window_icon(load_winit_window_icon());
+
+        let config_template = glutin::config::ConfigTemplateBuilder::new()
+            .prefer_hardware_accelerated(None)
+            .with_depth_size(0)
+            .with_stencil_size(0)
+            .with_transparency(false);
+
+        let (mut window_opt, gl_config) = glutin_winit::DisplayBuilder::new()
+            .with_preference(glutin_winit::ApiPreference::FallbackEgl)
+            .with_window_attributes(Some(win_attrs.clone()))
+            .build(event_loop, config_template, |mut configs| {
+                configs
+                    .next()
+                    .expect("Failed to find matching OpenGL configuration")
+            })
+            .expect("Failed to create OpenGL display config");
+
+        let gl_display = gl_config.display();
+        let raw_handle = window_opt
+            .as_ref()
+            .and_then(|w| w.window_handle().ok().map(|h| h.as_raw()));
+
+        let ctx_attrs = glutin::context::ContextAttributesBuilder::new().build(raw_handle);
+        let fallback_attrs = glutin::context::ContextAttributesBuilder::new()
+            .with_context_api(glutin::context::ContextApi::Gles(None))
+            .build(raw_handle);
+        let not_current = gl_display
+            .create_context(&gl_config, &ctx_attrs)
+            .unwrap_or_else(|_| {
+                gl_display
+                    .create_context(&gl_config, &fallback_attrs)
+                    .expect("Failed to create OpenGL context")
+            });
+
+        let window = window_opt.take().unwrap_or_else(|| {
+            glutin_winit::finalize_window(event_loop, win_attrs, &gl_config)
+                .expect("Failed to finalize Rewind window")
+        });
+
+        let (w, h): (u32, u32) = window.inner_size().into();
+        let width = NonZeroU32::new(w).unwrap_or(NonZeroU32::MIN);
+        let height = NonZeroU32::new(h).unwrap_or(NonZeroU32::MIN);
+        let raw_win = window
+            .window_handle()
+            .expect("Failed to get window handle")
+            .as_raw();
+        let surface_attrs =
+            glutin::surface::SurfaceAttributesBuilder::<glutin::surface::WindowSurface>::new()
+                .build(raw_win, width, height);
+
+        let gl_surface = gl_display
+            .create_window_surface(&gl_config, &surface_attrs)
+            .expect("Failed to create OpenGL window surface");
+        let gl_context = not_current
+            .make_current(&gl_surface)
+            .expect("Failed to make OpenGL context current");
+        let _ = gl_surface.set_swap_interval(
+            &gl_context,
+            glutin::surface::SwapInterval::Wait(NonZeroU32::MIN),
+        );
+
+        Self {
+            window,
+            gl_context,
+            gl_display,
+            gl_surface,
+        }
+    }
+
+    fn window(&self) -> &Window {
+        &self.window
+    }
+
+    fn resize(&self, size: PhysicalSize<u32>) {
+        if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
+            self.gl_surface.resize(&self.gl_context, w, h);
+        }
+    }
+
+    fn swap_buffers(&self) {
+        let _ = self.gl_surface.swap_buffers(&self.gl_context);
+    }
+
+    fn get_proc_address(&self, addr: &core::ffi::CStr) -> *const core::ffi::c_void {
+        self.gl_display.get_proc_address(addr)
+    }
+}
+
+struct RewindApp {
+    proxy: EventLoopProxy<UserEvent>,
+    instance_mutex: isize,
+    settings: AppSettings,
+    engine: Arc<BufferEngine>,
+    gdrive: Arc<GdriveManager>,
+    tray: Option<TrayController>,
+    start_minimized: bool,
+    has_played_intro: bool,
+
+    gl_window: Option<GlutinWindowContext>,
+    egui_glow: Option<egui_glow::EguiGlow>,
+    hwnd_isize: isize,
+    repaint_delay: Duration,
+    last_cursor: Option<PhysicalPosition<f64>>,
+
+    ui_state: UiState,
+    cached_system: SystemStatus,
+    cached_clips: Vec<ClipItem>,
+    cached_total_clips: usize,
+    cached_total_mb: f64,
+    cached_engine: EngineStatus,
+    gdrive_missing_count: usize,
+    display_change_gen: u64,
+    snapshot_dirty: bool,
+}
+
+impl RewindApp {
+    fn new(
+        proxy: EventLoopProxy<UserEvent>,
+        instance_mutex: isize,
+        settings: AppSettings,
+        engine: Arc<BufferEngine>,
+        start_minimized: bool,
+    ) -> Self {
+        let ui_state = UiState::new(&settings);
+        let gd_proxy = proxy.clone();
+        let gdrive = Arc::new(GdriveManager::new(Arc::new(move || {
+            let _ = gd_proxy.send_event(UserEvent::GdriveUpdated);
+        })));
+        let cached_engine = engine.status();
+        let cached_system = SystemStatus {
+            desktop_shortcut: cfg::is_desktop_shortcut_created(),
+            start_menu_shortcut: cfg::is_start_menu_shortcut_created(),
+            auto_start: cfg::is_autostart_enabled(),
+            monitors: native::enumerate_monitors(),
+            microphones: native::enumerate_microphones(),
+        };
+        Self {
+            proxy,
+            instance_mutex,
+            settings,
+            engine,
+            gdrive,
+            tray: None,
+            start_minimized,
+            has_played_intro: false,
+            gl_window: None,
+            egui_glow: None,
+            hwnd_isize: 0,
+            repaint_delay: Duration::MAX,
+            last_cursor: None,
+            ui_state,
+            cached_system,
+            cached_clips: Vec::new(),
+            cached_total_clips: 0,
+            cached_total_mb: 0.0,
+            cached_engine,
+            gdrive_missing_count: 0,
+            display_change_gen: 0,
+            snapshot_dirty: true,
+        }
+    }
+
+    fn count_missing_gdrive(clips: &[ClipItem], gd: &GdriveSnapshot) -> usize {
+        clips
+            .iter()
+            .filter(|c| {
+                let key = clip_sync_key(&c.file_name, c.size_bytes);
+                !gd.uploaded_clips.contains_key(&key)
+                    && !gd.queued_paths.contains(&c.full_path)
+                    && gd.uploading_clip_path.as_deref() != Some(c.full_path.as_str())
+            })
+            .count()
+    }
+
+    fn recompute_gdrive_missing(&mut self) {
+        let gd = self.gdrive.snapshot();
+        if self.ui_state.search_query.trim().is_empty() {
+            self.gdrive_missing_count = Self::count_missing_gdrive(&self.cached_clips, &gd);
+        } else {
+            let (all_clips, _, _) = self.engine.list_clips("");
+            self.gdrive_missing_count = Self::count_missing_gdrive(&all_clips, &gd);
+        }
+    }
+
+    fn refresh_snapshot_if_dirty(&mut self) {
+        if !self.snapshot_dirty {
+            return;
+        }
+        self.snapshot_dirty = false;
+        let (clips, total_clips, total_mb) = self.engine.list_clips(&self.ui_state.search_query);
+        self.cached_clips = clips;
+        self.cached_total_clips = total_clips;
+        self.cached_total_mb = total_mb;
+        self.cached_engine = self.engine.status();
+        self.recompute_gdrive_missing();
+        self.cached_system = SystemStatus {
+            desktop_shortcut: cfg::is_desktop_shortcut_created(),
+            start_menu_shortcut: cfg::is_start_menu_shortcut_created(),
+            auto_start: cfg::is_autostart_enabled(),
+            monitors: native::enumerate_monitors(),
+            microphones: native::enumerate_microphones(),
+        };
+    }
+
+    fn sync_missing_clips_to_gdrive(&mut self) {
+        let gd = self.gdrive.snapshot();
+        if !gd.connected {
+            let strings = i18n::strings_for_lang(&self.settings.language);
+            self.ui_state.gdrive_notice = Some(strings.gdrive_need_connect.to_string());
+            return;
+        }
+        let (clips, _, _) = self.engine.list_clips("");
+        let mut to_upload = Vec::new();
+        for c in clips {
+            let key = clip_sync_key(&c.file_name, c.size_bytes);
+            if !gd.uploaded_clips.contains_key(&key)
+                && !gd.queued_paths.contains(&c.full_path)
+                && gd.uploading_clip_path.as_deref() != Some(c.full_path.as_str())
+            {
+                to_upload.push(c.full_path);
+            }
+        }
+        if !to_upload.is_empty() {
+            self.gdrive.enqueue_upload(
+                to_upload,
+                self.settings.gdrive_client_id.clone(),
+                self.settings.gdrive_client_secret.clone(),
+                self.settings.gdrive_folder_name.clone(),
+            );
+        }
+    }
+
+    fn maybe_play_intro(&mut self) {
+        let visible = self
+            .gl_window
+            .as_ref()
+            .and_then(|g| g.window().is_visible())
+            .unwrap_or(false);
+        if visible && !self.has_played_intro {
+            self.has_played_intro = true;
+            self.ui_state.intro_start = Some(Instant::now());
+            if let Some(ref g) = self.gl_window {
+                g.window().request_redraw();
+            }
+        }
+    }
+
+    fn show_and_activate(&mut self) {
+        if let Some(ref g) = self.gl_window {
+            let win = g.window();
+            win.set_visible(true);
+            win.set_minimized(false);
+            win.focus_window();
+        }
+        if self.hwnd_isize != 0 {
+            unsafe {
+                let h = HWND(self.hwnd_isize as *mut _);
+                let _ = ShowWindow(h, SW_SHOW);
+                let _ = ShowWindow(h, SW_RESTORE);
+                let _ = SetForegroundWindow(h);
+            }
+        }
+        self.snapshot_dirty = true;
+        self.maybe_play_intro();
+        if let Some(ref g) = self.gl_window {
+            g.window().request_redraw();
+        }
+    }
+
+    fn hide_to_tray(&self) {
+        if let Some(ref g) = self.gl_window {
+            g.window().set_visible(false);
+        }
+    }
+
+    fn toggle_window_visibility(&mut self) {
+        let visible = self
+            .gl_window
+            .as_ref()
+            .and_then(|g| g.window().is_visible())
+            .unwrap_or(false);
+        let minimized = self
+            .gl_window
+            .as_ref()
+            .and_then(|g| g.window().is_minimized())
+            .unwrap_or(false);
+        if visible && !minimized {
+            self.hide_to_tray();
+        } else {
+            self.show_and_activate();
+        }
+    }
+
+    fn spawn_thumb_decode(&self, hash: String) {
+        let Some(path) = self.engine.thumb_cache_path_for_hash(&hash) else {
+            return;
+        };
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Some(image) = decode_image_file(&path) {
+                let _ = proxy.send_event(UserEvent::ThumbDecoded { hash, image });
+            }
+        });
+    }
+
+    fn handle_actions(&mut self, actions: Vec<UiAction>) {
+        let mut theme_changed = false;
+        for action in actions {
+            match action {
+                UiAction::DragWindow => {
+                    if self.hwnd_isize != 0 {
+                        unsafe {
+                            let _ = ReleaseCapture();
+                            let _ = SendMessageW(
+                                HWND(self.hwnd_isize as *mut _),
+                                WM_NCLBUTTONDOWN,
+                                WPARAM(HTCAPTION as usize),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+                UiAction::MinimizeToTray | UiAction::CloseToTray => {
+                    self.hide_to_tray();
+                }
+                UiAction::ToggleTheme => {
+                    self.settings.theme = if self.settings.theme == "Light" {
+                        "Dark".to_string()
+                    } else {
+                        "Light".to_string()
+                    };
+                    cfg::save_settings(&mut self.settings);
+                    theme_changed = true;
+                }
+                UiAction::SetTheme(th) => {
+                    self.settings.theme = if th == "Light" {
+                        "Light".to_string()
+                    } else {
+                        "Dark".to_string()
+                    };
+                    cfg::save_settings(&mut self.settings);
+                    theme_changed = true;
+                }
+                UiAction::SetLanguage(lang) => {
+                    self.settings.language = lang;
+                    cfg::save_settings(&mut self.settings);
+                    if let Some(ref t) = self.tray {
+                        t.update(
+                            &self.settings.language,
+                            &self.settings.hotkey,
+                            self.engine.status().is_recording,
+                        );
+                    }
+                    self.snapshot_dirty = true;
+                }
+                UiAction::ToggleBuffer => {
+                    let next_active = !self.settings.buffer_active;
+                    self.settings.buffer_active = next_active;
+                    cfg::save_settings(&mut self.settings);
+                    self.engine.update_settings(self.settings.clone());
+                    if let Some(ref t) = self.tray {
+                        t.update(
+                            &self.settings.language,
+                            &self.settings.hotkey,
+                            next_active,
+                        );
+                    }
+                    self.snapshot_dirty = true;
+                }
+                UiAction::SaveClip(dur_override) => {
+                    self.engine.save_clip(dur_override);
+                }
+                UiAction::SearchChanged => {
+                    self.snapshot_dirty = true;
+                }
+                UiAction::PlayClip(p) => {
+                    native::open_file_default(&p);
+                }
+                UiAction::RevealClip(p) => {
+                    native::reveal_in_explorer(&p);
+                }
+                UiAction::OpenClipsFolder => {
+                    ensure_and_open_clips_folder(&self.settings.clips_folder);
+                }
+                UiAction::PickClipsFolder => {
+                    let initial = self.settings.clips_folder.clone();
+                    let p_clone = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let mut dlg = rfd::FileDialog::new();
+                        if !initial.is_empty() {
+                            dlg = dlg.set_directory(&initial);
+                        }
+                        let picked = dlg.pick_folder();
+                        let _ = p_clone.send_event(UserEvent::PickedFolder(picked));
+                    });
+                }
+                UiAction::PickCustomSound => {
+                    let p_clone = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let picked = rfd::FileDialog::new()
+                            .add_filter("Audio Files", &["wav", "mp3"])
+                            .pick_file();
+                        let _ = p_clone.send_event(UserEvent::PickedCustomSound(picked));
+                    });
+                }
+                UiAction::PlaySoundPreview => {
+                    sound::configure(&self.settings);
+                    sound::play_preview(&self.settings.sound_preset, &self.settings.custom_sound_path);
+                }
+                UiAction::DeleteClip(p) => {
+                    let _ = self.engine.delete_clip(&p);
+                    self.snapshot_dirty = true;
+                }
+                UiAction::TrimClip {
+                    path,
+                    start_sec,
+                    end_sec,
+                } => {
+                    let eng = Arc::clone(&self.engine);
+                    let p_clone = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let res = eng.trim_clip(path, start_sec, end_sec);
+                        let _ = p_clone.send_event(UserEvent::TrimDone(res));
+                    });
+                }
+                UiAction::UpdateVolumes { sys, mic, save } => {
+                    self.settings.system_volume_percent = sys.clamp(0, 1000);
+                    self.settings.mic_volume_percent = mic.clamp(0, 1000);
+                    self.engine.update_audio_volumes(
+                        self.settings.system_volume_percent,
+                        self.settings.mic_volume_percent,
+                    );
+                    if save {
+                        cfg::save_settings(&mut self.settings);
+                    }
+                }
+                UiAction::SetAutostart(en) => {
+                    let _ = cfg::set_autostart(en);
+                    self.settings.auto_start = cfg::is_autostart_enabled();
+                    cfg::save_settings(&mut self.settings);
+                    self.snapshot_dirty = true;
+                }
+                UiAction::SetDesktopShortcut(en) => {
+                    let _ = cfg::set_desktop_shortcut(en);
+                    self.snapshot_dirty = true;
+                }
+                UiAction::SetStartMenuShortcut(en) => {
+                    let _ = cfg::set_start_menu_shortcut(en);
+                    self.snapshot_dirty = true;
+                }
+                UiAction::ApplySettings {
+                    need_restart: _,
+                    need_hotkey_reg,
+                    enforce_storage,
+                } => {
+                    cfg::save_settings(&mut self.settings);
+                    self.engine.update_settings(self.settings.clone());
+                    if need_hotkey_reg && self.hwnd_isize != 0 {
+                        if let Some(err) = register_global_hotkeys(self.hwnd_isize, &self.settings) {
+                            self.ui_state.status_banner = Some((err, true));
+                        } else {
+                            self.ui_state.status_banner = None;
+                        }
+                        if let Some(ref t) = self.tray {
+                            t.update(
+                                &self.settings.language,
+                                &self.settings.hotkey,
+                                self.engine.status().is_recording,
+                            );
+                        }
+                    }
+                    if enforce_storage {
+                        let eng = Arc::clone(&self.engine);
+                        std::thread::spawn(move || eng.enforce_storage_limits());
+                    }
+                    self.snapshot_dirty = true;
+                }
+                UiAction::GdriveConnect => {
+                    self.ui_state.gdrive_notice = None;
+                    cfg::save_settings(&mut self.settings);
+                    self.gdrive.start_connect(
+                        self.settings.gdrive_client_id.clone(),
+                        self.settings.gdrive_client_secret.clone(),
+                        self.settings.gdrive_folder_name.clone(),
+                        self.settings.language.clone(),
+                    );
+                }
+                UiAction::GdriveCancelConnect => {
+                    self.gdrive.cancel_connect();
+                }
+                UiAction::GdriveDisconnect => {
+                    self.ui_state.gdrive_notice = None;
+                    self.gdrive.disconnect();
+                }
+                UiAction::GdriveLoadJson => {
+                    let p_clone = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let picked = rfd::FileDialog::new()
+                            .add_filter("OAuth JSON", &["json"])
+                            .pick_file();
+                        let _ = p_clone.send_event(UserEvent::PickedClientSecretJson(picked));
+                    });
+                }
+                UiAction::GdriveOpenConsole => {
+                    native::open_file_default("https://console.cloud.google.com/apis/credentials");
+                }
+                UiAction::GdriveOpenFolder => {
+                    self.gdrive.open_or_create_folder(
+                        self.settings.gdrive_client_id.clone(),
+                        self.settings.gdrive_client_secret.clone(),
+                        self.settings.gdrive_folder_name.clone(),
+                    );
+                }
+                UiAction::GdriveUploadClip(path) => {
+                    if self.gdrive.snapshot().connected {
+                        self.ui_state.gdrive_notice = None;
+                        self.gdrive.enqueue_upload(
+                            vec![path],
+                            self.settings.gdrive_client_id.clone(),
+                            self.settings.gdrive_client_secret.clone(),
+                            self.settings.gdrive_folder_name.clone(),
+                        );
+                    } else {
+                        let strings = i18n::strings_for_lang(&self.settings.language);
+                        self.ui_state.gdrive_notice = Some(strings.gdrive_need_connect.to_string());
+                        self.ui_state.active_tab = 5;
+                    }
+                }
+                UiAction::GdriveOpenUrl(url) => {
+                    native::open_file_default(&url);
+                }
+                UiAction::GdriveSyncMissing => {
+                    self.sync_missing_clips_to_gdrive();
+                }
+            }
+        }
+
+        if theme_changed {
+            let is_dark = self.settings.theme != "Light";
+            native::apply_win32_preferred_app_mode(is_dark);
+            if self.hwnd_isize != 0 {
+                native::apply_dwm_attributes(self.hwnd_isize, is_dark);
+            }
+            if let Some(ref eg) = self.egui_glow {
+                apply_egui_visuals(&eg.egui_ctx, &palette(is_dark));
+            }
+            self.snapshot_dirty = true;
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        self.refresh_snapshot_if_dirty();
+        let is_dark = self.settings.theme != "Light";
+        let pal = palette(is_dark);
+
+        let Some(gl_win) = self.gl_window.as_ref() else {
+            return;
+        };
+        let Some(eg) = self.egui_glow.as_mut() else {
+            return;
+        };
+
+        let mut pending_thumb_hashes: Vec<String> = Vec::new();
+        let mut actions: Vec<UiAction> = Vec::new();
+
+        // Reset repaint_delay before running egui so stationary frames settle back to ControlFlow::Wait
+        // instead of pinning the UI thread in ControlFlow::Poll at 100% CPU.
+        self.repaint_delay = Duration::MAX;
+
+        let gd_snap: GdriveSnapshot = self.gdrive.snapshot();
+        {
+            let mut snap = ViewSnapshot {
+                settings: &mut self.settings,
+                engine: &self.cached_engine,
+                system: &self.cached_system,
+                gdrive: &gd_snap,
+                gdrive_missing_count: self.gdrive_missing_count,
+                clips: &self.cached_clips,
+                total_clips: self.cached_total_clips,
+                total_mb: self.cached_total_mb,
+            };
+            let mut req_thumb = |hash: &str| {
+                pending_thumb_hashes.push(hash.to_string());
+            };
+            eg.run(gl_win.window(), |ui| {
+                actions = render_app(ui, &mut self.ui_state, &mut snap, &pal, &mut req_thumb);
+            });
+        }
+
+        let bg = pal.window_bg;
+        let phys_size: [u32; 2] = gl_win.window().inner_size().into();
+        eg.painter.clear(
+            phys_size,
+            [
+                bg.r() as f32 / 255.0,
+                bg.g() as f32 / 255.0,
+                bg.b() as f32 / 255.0,
+                1.0,
+            ],
+        );
+        eg.paint(gl_win.window());
+        gl_win.swap_buffers();
+
+        for h in pending_thumb_hashes {
+            self.spawn_thumb_decode(h);
+        }
+        if !actions.is_empty() {
+            self.handle_actions(actions);
+            if let Some(ref g) = self.gl_window {
+                g.window().request_redraw();
+            }
+        }
+
+        let visible = self
+            .gl_window
+            .as_ref()
+            .and_then(|g| g.window().is_visible())
+            .unwrap_or(false);
+        if !visible {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        } else if self.ui_state.intro_start.is_some() || self.repaint_delay.is_zero() {
+            if let Some(ref g) = self.gl_window {
+                g.window().request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::Wait);
+        } else if let Some(target_t) = Instant::now().checked_add(self.repaint_delay) {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(target_t));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for RewindApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gl_window.is_some() {
+            return;
+        }
+
+        let gl_win = unsafe { GlutinWindowContext::new(event_loop) };
+        let gl = Arc::new(unsafe {
+            glow::Context::from_loader_function(|s| {
+                if let Ok(c) = std::ffi::CString::new(s) {
+                    gl_win.get_proc_address(c.as_c_str())
+                } else {
+                    std::ptr::null()
+                }
+            })
+        });
+
+        if let Ok(RawWindowHandle::Win32(h)) = gl_win.window().window_handle().map(|wh| wh.as_raw()) {
+            self.hwnd_isize = h.hwnd.get() as isize;
+        }
+        let is_dark = self.settings.theme != "Light";
+        native::apply_win32_preferred_app_mode(is_dark);
+        if self.hwnd_isize != 0 {
+            native::apply_dwm_attributes(self.hwnd_isize, is_dark);
+            install_win32_hook(self.hwnd_isize);
+            if let Some(err) = register_global_hotkeys(self.hwnd_isize, &self.settings) {
+                self.ui_state.status_banner = Some((err, true));
+            }
+        }
+
+        let eg = egui_glow::EguiGlow::new(event_loop, Arc::clone(&gl), None, None, true);
+        install_windows_fonts(&eg.egui_ctx);
+        apply_egui_visuals(&eg.egui_ctx, &palette(is_dark));
+        if let Some(logo_img) = decode_image_bytes(LOGO_PNG) {
+            self.ui_state.set_logo_image(&eg.egui_ctx, logo_img);
+        }
+
+        let repaint_proxy = egui::mutex::Mutex::new(self.proxy.clone());
+        eg.egui_ctx.set_request_repaint_callback(move |info| {
+            let _ = repaint_proxy
+                .lock()
+                .send_event(UserEvent::Redraw(info.delay));
+        });
+
+        let initial_rec = self.engine.status().is_recording;
+        self.tray =
+            TrayController::new(&self.settings.language, &self.settings.hotkey, initial_rec).ok();
+        if self.tray.is_none() {
+            let retry_proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1500));
+                let _ = retry_proxy.send_event(UserEvent::RetryTray(1));
+            });
+        }
+
+        if self.settings.buffer_active {
+            let eng_boot = Arc::clone(&self.engine);
+            std::thread::spawn(move || {
+                eng_boot.start();
+            });
+        }
+
+        self.gl_window = Some(gl_win);
+        self.egui_glow = Some(eg);
+
+        if !self.start_minimized {
+            self.show_and_activate();
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match &event {
+            WindowEvent::CloseRequested => {
+                if !IS_EXITING.load(Ordering::SeqCst) {
+                    self.hide_to_tray();
+                } else {
+                    event_loop.exit();
+                }
+                return;
+            }
+            WindowEvent::Resized(phys_size) => {
+                if let Some(ref g) = self.gl_window {
+                    g.resize(*phys_size);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.redraw(event_loop);
+                return;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.last_cursor = Some(*position);
+                if let Some(ref g) = self.gl_window {
+                    let size = g.window().inner_size();
+                    if let Some(dir) = hit_test_resize_border(*position, size) {
+                        g.window().set_cursor(resize_cursor(dir));
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let (Some(pos), Some(ref g)) = (self.last_cursor, &self.gl_window) {
+                    if let Some(dir) = hit_test_resize_border(pos, g.window().inner_size()) {
+                        let _ = g.window().drag_resize_window(dir);
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        if let (Some(ref mut eg), Some(ref g)) = (&mut self.egui_glow, &self.gl_window) {
+            let resp = eg.on_window_event(g.window(), &event);
+            if resp.repaint {
+                g.window().request_redraw();
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        let is_redraw_ev = matches!(event, UserEvent::Redraw(_));
+        match event {
+            UserEvent::Redraw(delay) => {
+                self.repaint_delay = delay;
+                if delay.is_zero() {
+                    if let Some(ref g) = self.gl_window {
+                        if g.window().is_visible().unwrap_or(false) {
+                            g.window().request_redraw();
+                        }
+                    }
+                }
+            }
+            UserEvent::Tray(tray_ev) => {
+                if let TrayIconEvent::Click {
+                    button: TrayMouseButton::Left,
+                    button_state: TrayMouseButtonState::Up,
+                    ..
+                } = tray_ev
+                {
+                    self.toggle_window_visibility();
+                }
+            }
+            UserEvent::Menu(menu_ev) => {
+                if let Some(ref t) = self.tray {
+                    if let Some(action) = t.match_menu_id(&menu_ev.id) {
+                        match action {
+                            TrayAction::SaveClip => {
+                                self.engine.save_clip(Some(self.settings.clip_duration));
+                            }
+                            TrayAction::ToggleBuffer => {
+                                self.handle_actions(vec![UiAction::ToggleBuffer]);
+                            }
+                            TrayAction::OpenWindow => {
+                                self.show_and_activate();
+                            }
+                            TrayAction::OpenFolder => {
+                                ensure_and_open_clips_folder(&self.settings.clips_folder);
+                            }
+                            TrayAction::Exit => {
+                                shutdown_app(
+                                    self.hwnd_isize,
+                                    &self.engine,
+                                    self.instance_mutex,
+                                    event_loop,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            UserEvent::Hotkey(id) => {
+                if id == HOTKEY_ID {
+                    self.engine.save_clip(Some(self.settings.clip_duration));
+                } else if id == HOTKEY_SECONDARY_ID && self.settings.secondary_hotkey_enabled {
+                    self.engine
+                        .save_clip(Some(self.settings.secondary_clip_duration));
+                }
+            }
+            UserEvent::SessionLocked(locked) => self.engine.on_session_locked(locked),
+            UserEvent::PowerSuspend => self.engine.on_power_suspend(),
+            UserEvent::PowerResume => self.engine.on_power_resume(),
+            UserEvent::DisplayChanged => {
+                self.display_change_gen = self.display_change_gen.wrapping_add(1);
+                let gen = self.display_change_gen;
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(600));
+                    let _ = proxy.send_event(UserEvent::DisplayRestartDebounced(gen));
+                });
+                self.snapshot_dirty = true;
+            }
+            UserEvent::DisplayRestartDebounced(gen) => {
+                if gen == self.display_change_gen && self.engine.status().is_recording {
+                    let eng_bg = Arc::clone(&self.engine);
+                    std::thread::spawn(move || eng_bg.restart());
+                }
+                self.snapshot_dirty = true;
+            }
+            UserEvent::HideToTray => self.hide_to_tray(),
+            UserEvent::RetryTray(attempt) => {
+                if self.tray.is_none() {
+                    let rec_now = self.engine.status().is_recording;
+                    self.tray =
+                        TrayController::new(&self.settings.language, &self.settings.hotkey, rec_now)
+                            .ok();
+                    if self.tray.is_none() && attempt < 10 {
+                        let retry_proxy = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(1500));
+                            let _ = retry_proxy.send_event(UserEvent::RetryTray(attempt + 1));
+                        });
+                    }
+                }
+            }
+            UserEvent::TrimDone(res) => {
+                self.ui_state.trim_busy = false;
+                match res {
+                    Ok(out_path) => {
+                        let name = std::path::Path::new(&out_path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        self.ui_state.trim_target_path = None;
+                        self.ui_state.selected_clip_path = Some(out_path.clone());
+                        self.ui_state.toast_mode = ToastMode::Trimmed;
+                        self.ui_state.toast_file_name = name;
+                        self.ui_state.toast_clip_path = out_path;
+                        self.snapshot_dirty = true;
+                    }
+                    Err(err) => {
+                        self.ui_state.trim_error = Some(err);
+                    }
+                }
+            }
+            UserEvent::PickedFolder(Some(folder)) => {
+                self.settings.clips_folder = folder.to_string_lossy().to_string();
+                cfg::save_settings(&mut self.settings);
+                self.engine.update_settings(self.settings.clone());
+                self.snapshot_dirty = true;
+            }
+            UserEvent::PickedFolder(None) => {}
+            UserEvent::PickedCustomSound(Some(file)) => {
+                self.settings.custom_sound_path = file.to_string_lossy().to_string();
+                self.settings.sound_preset = "Custom".to_string();
+                cfg::save_settings(&mut self.settings);
+                self.engine.update_settings(self.settings.clone());
+                sound::configure(&self.settings);
+                sound::play_preview(
+                    &self.settings.sound_preset,
+                    &self.settings.custom_sound_path,
+                );
+                self.snapshot_dirty = true;
+            }
+            UserEvent::PickedCustomSound(None) => {}
+            UserEvent::PickedClientSecretJson(Some(file)) => {
+                match std::fs::read_to_string(&file) {
+                    Ok(raw) => match parse_client_secret_json(&raw) {
+                        Ok((cid, sec)) => {
+                            self.settings.gdrive_client_id = cid;
+                            self.settings.gdrive_client_secret = sec;
+                            cfg::save_settings(&mut self.settings);
+                            self.ui_state.gdrive_notice = None;
+                            self.gdrive.clear_messages();
+                            self.snapshot_dirty = true;
+                        }
+                        Err(e) => {
+                            self.ui_state.gdrive_notice = Some(e);
+                        }
+                    },
+                    Err(e) => {
+                        self.ui_state.gdrive_notice = Some(format!("Failed to read file: {e}"));
+                    }
+                }
+            }
+            UserEvent::PickedClientSecretJson(None) => {}
+            UserEvent::GdriveUpdated => {
+                if self.gdrive.snapshot().connected {
+                    self.ui_state.gdrive_notice = None;
+                }
+                self.recompute_gdrive_missing();
+                self.snapshot_dirty = true;
+            }
+            UserEvent::ThumbDecoded { hash, image } => {
+                if let Some(ref eg) = self.egui_glow {
+                    self.ui_state.set_thumb_image(&eg.egui_ctx, hash, image);
+                }
+            }
+            UserEvent::Backend(bev) => match bev {
+                BackendEvent::StatusChanged { recording, .. } => {
+                    if let Some(ref t) = self.tray {
+                        t.update(&self.settings.language, &self.settings.hotkey, recording);
+                    }
+                    self.snapshot_dirty = true;
+                }
+                BackendEvent::ClipSaving { duration } => {
+                    self.ui_state.toast_mode = ToastMode::Saving;
+                    self.ui_state.toast_duration = duration;
+                    self.snapshot_dirty = true;
+                }
+                BackendEvent::ClipSaved { path, duration } => {
+                    let file_name = std::path::Path::new(&path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("clip.mp4")
+                        .to_string();
+                    if self.settings.show_notification {
+                        let strings = i18n::strings_for_lang(&self.settings.language);
+                        hud::show_toast(
+                            &file_name,
+                            duration,
+                            &path,
+                            self.settings.theme != "Light",
+                            strings.hud_title_format,
+                        );
+                    }
+                    if self.settings.gdrive_enabled
+                        && self.settings.gdrive_sync_mode.eq_ignore_ascii_case("Auto")
+                        && self.gdrive.snapshot().connected
+                    {
+                        self.gdrive.enqueue_upload(
+                            vec![path.clone()],
+                            self.settings.gdrive_client_id.clone(),
+                            self.settings.gdrive_client_secret.clone(),
+                            self.settings.gdrive_folder_name.clone(),
+                        );
+                    }
+                    self.ui_state.selected_clip_path = Some(path.clone());
+                    self.ui_state.toast_mode = ToastMode::Saved;
+                    self.ui_state.toast_file_name = file_name;
+                    self.ui_state.toast_duration = duration;
+                    self.ui_state.toast_clip_path = path;
+                    self.snapshot_dirty = true;
+                }
+                BackendEvent::ErrorOccurred(err) => {
+                    if self.ui_state.toast_mode == ToastMode::Saving {
+                        self.ui_state.toast_mode = ToastMode::None;
+                    }
+                    self.ui_state.status_banner = Some((err, true));
+                    self.snapshot_dirty = true;
+                }
+                BackendEvent::ThumbReady { thumb_url, .. } => {
+                    if let Some(hash) = thumb_url
+                        .rsplit('/')
+                        .next()
+                        .and_then(|s| s.strip_suffix(".jpg"))
+                    {
+                        self.ui_state.thumb_requested.remove(hash);
+                    } else {
+                        self.ui_state.thumb_requested.clear();
+                    }
+                    self.snapshot_dirty = true;
+                }
+                BackendEvent::ClipsChanged | BackendEvent::StateSync => {
+                    self.snapshot_dirty = true;
+                }
+                BackendEvent::ShowWindow => {
+                    self.show_and_activate();
+                }
+                BackendEvent::ExitApp => {
+                    shutdown_app(
+                        self.hwnd_isize,
+                        &self.engine,
+                        self.instance_mutex,
+                        event_loop,
+                    );
+                }
+            },
+        }
+
+        if !is_redraw_ev {
+            if let Some(ref g) = self.gl_window {
+                if g.window().is_visible().unwrap_or(false) {
+                    g.window().request_redraw();
+                }
+            }
+        }
+    }
+
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            if let Some(ref g) = self.gl_window {
+                if g.window().is_visible().unwrap_or(false) {
+                    g.window().request_redraw();
+                }
+            }
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(ref mut eg) = self.egui_glow {
+            eg.destroy();
+        }
+    }
 }
 
 pub fn run() {
@@ -82,12 +1143,14 @@ pub fn run() {
 
     cfg::ensure_app_paths_registered();
 
-    let mut settings = cfg::load_settings();
+    let settings = cfg::load_settings();
     sound::configure(&settings);
 
     let start_minimized = resolve_start_minimized(&settings);
 
-    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .expect("Failed to create Rewind event loop");
     let proxy = event_loop.create_proxy();
     let _ = HOOK_PROXY.set(proxy.clone());
 
@@ -103,45 +1166,6 @@ pub fn run() {
 
     let engine = Arc::new(BufferEngine::new(settings.clone(), backend_tx));
 
-    let window = WindowBuilder::new()
-        .with_title("Rewind")
-        .with_decorations(false)
-        .with_resizable(true)
-        .with_inner_size(LogicalSize::new(1040.0, 660.0))
-        .with_min_inner_size(LogicalSize::new(900.0, 580.0))
-        .with_visible(!start_minimized)
-        .with_window_icon(load_tao_window_icon())
-        .build(&event_loop)
-        .expect("Failed to create Rewind main window");
-
-    let hwnd_isize = window.hwnd() as isize;
-    native::apply_dwm_attributes(hwnd_isize, settings.theme != "Light");
-    install_win32_hook(hwnd_isize);
-    register_global_hotkeys(hwnd_isize, &settings);
-
-    let web_data_dir = cfg::local_app_data_dir().join("Rewind").join("WebView2");
-    let _ = std::fs::create_dir_all(&web_data_dir);
-    let mut web_context = WebContext::new(Some(web_data_dir));
-
-    let init_bg = if settings.theme == "Light" {
-        (244, 245, 247, 255)
-    } else {
-        (8, 8, 10, 255)
-    };
-    let proto_engine = Arc::clone(&engine);
-    let ipc_proxy = proxy.clone();
-    let webview = WebViewBuilder::with_web_context(&mut web_context)
-        .with_background_color(init_bg)
-        .with_custom_protocol("rewind".into(), move |_id, request| {
-            handle_custom_protocol(request.uri().path(), &proto_engine)
-        })
-        .with_url("http://rewind.localhost/index.html")
-        .with_ipc_handler(move |request| {
-            let _ = ipc_proxy.send_event(UserEvent::Ipc(request.body().clone()));
-        })
-        .build(&window)
-        .expect("Failed to create Rewind WebView2");
-
     let tray_proxy = proxy.clone();
     TrayIconEvent::set_event_handler(Some(move |ev| {
         let _ = tray_proxy.send_event(UserEvent::Tray(ev));
@@ -152,293 +1176,15 @@ pub fn run() {
         let _ = menu_proxy.send_event(UserEvent::Menu(ev));
     }));
 
-    let initial_rec = engine.status().is_recording;
-    let mut tray = TrayController::new(&settings.language, &settings.hotkey, initial_rec).ok();
-    if tray.is_none() {
-        let retry_proxy = proxy.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            let _ = retry_proxy.send_event(UserEvent::RetryTray(1));
-        });
-    }
-
-    if settings.buffer_active {
-        let eng_boot = Arc::clone(&engine);
-        std::thread::spawn(move || {
-            eng_boot.start();
-        });
-    }
-
-    let mut search_query = String::new();
-    let mut ui_ready = false;
-    let mut has_played_intro = false;
-
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
-        match event {
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } => {
-                if !IS_EXITING.load(Ordering::SeqCst) {
-                    window.set_visible(false);
-                } else {
-                    *control_flow = ControlFlow::Exit;
-                }
-            }
-            Event::UserEvent(user_ev) => match user_ev {
-                UserEvent::Ipc(raw) => {
-                    handle_ipc_command(
-                        &raw,
-                        &window,
-                        hwnd_isize,
-                        &webview,
-                        &engine,
-                        &mut settings,
-                        &mut search_query,
-                        &mut ui_ready,
-                        &mut has_played_intro,
-                        tray.as_ref(),
-                        &proxy,
-                        control_flow,
-                    );
-                }
-                UserEvent::Tray(tray_ev) => {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = tray_ev
-                    {
-                        toggle_window_visibility(
-                            &window,
-                            hwnd_isize,
-                            &webview,
-                            ui_ready,
-                            &mut has_played_intro,
-                        );
-                    }
-                }
-                UserEvent::Menu(menu_ev) => {
-                    if let Some(t) = tray.as_ref() {
-                        if let Some(action) = t.match_menu_id(&menu_ev.id) {
-                            match action {
-                                TrayAction::SaveClip => {
-                                    engine.save_clip(Some(settings.clip_duration));
-                                }
-                                TrayAction::ToggleBuffer => {
-                                    toggle_buffer(&engine, &mut settings);
-                                    push_state(&webview, &engine, &settings, &search_query);
-                                    if let Some(t2) = tray.as_ref() {
-                                        t2.update(
-                                            &settings.language,
-                                            &settings.hotkey,
-                                            engine.status().is_recording,
-                                        );
-                                    }
-                                }
-                                TrayAction::OpenWindow => {
-                                    show_and_activate(
-                                        &window,
-                                        hwnd_isize,
-                                        &webview,
-                                        ui_ready,
-                                        &mut has_played_intro,
-                                    );
-                                }
-                                TrayAction::OpenFolder => {
-                                    ensure_and_open_clips_folder(&settings.clips_folder);
-                                }
-                                TrayAction::Exit => {
-                                    shutdown_app(
-                                        hwnd_isize,
-                                        &engine,
-                                        instance_mutex,
-                                        control_flow,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                UserEvent::Hotkey(id) => {
-                    if id == HOTKEY_ID {
-                        engine.save_clip(Some(settings.clip_duration));
-                    } else if id == HOTKEY_SECONDARY_ID && settings.secondary_hotkey_enabled {
-                        engine.save_clip(Some(settings.secondary_clip_duration));
-                    }
-                }
-                UserEvent::SessionLocked(locked) => {
-                    engine.on_session_locked(locked);
-                }
-                UserEvent::PowerSuspend => {
-                    engine.on_power_suspend();
-                }
-                UserEvent::PowerResume => {
-                    engine.on_power_resume();
-                }
-                UserEvent::DisplayChanged => {
-                    if engine.status().is_recording {
-                        let eng_bg = Arc::clone(&engine);
-                        std::thread::spawn(move || {
-                            eng_bg.restart();
-                        });
-                    }
-                    push_state(&webview, &engine, &settings, &search_query);
-                }
-                UserEvent::HideToTray => {
-                    window.set_visible(false);
-                }
-                UserEvent::RetryTray(attempt) => {
-                    if tray.is_none() {
-                        let rec_now = engine.status().is_recording;
-                        tray = TrayController::new(&settings.language, &settings.hotkey, rec_now).ok();
-                        if tray.is_none() && attempt < 10 {
-                            let retry_proxy = proxy.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(1500));
-                                let _ = retry_proxy.send_event(UserEvent::RetryTray(attempt + 1));
-                            });
-                        }
-                    }
-                }
-                UserEvent::TrimDone(res) => {
-                    match res {
-                        Ok(out_path) => {
-                            let msg = serde_json::json!({
-                                "type": "trim_result",
-                                "ok": true,
-                                "outPath": out_path
-                            });
-                            push_js_event(&webview, &msg);
-                            push_state(&webview, &engine, &settings, &search_query);
-                        }
-                        Err(err) => {
-                            let msg = serde_json::json!({
-                                "type": "trim_result",
-                                "ok": false,
-                                "error": err
-                            });
-                            push_js_event(&webview, &msg);
-                        }
-                    }
-                }
-                UserEvent::PickedFolder(Some(folder)) => {
-                    settings.clips_folder = folder.to_string_lossy().to_string();
-                    cfg::save_settings(&mut settings);
-                    engine.update_settings(settings.clone());
-                    push_state(&webview, &engine, &settings, &search_query);
-                }
-                UserEvent::PickedFolder(None) => {}
-                UserEvent::PickedCustomSound(Some(file)) => {
-                    settings.custom_sound_path = file.to_string_lossy().to_string();
-                    settings.sound_preset = "Custom".to_string();
-                    cfg::save_settings(&mut settings);
-                    sound::configure(&settings);
-                    sound::play_preview(&settings.sound_preset, &settings.custom_sound_path);
-                    push_state(&webview, &engine, &settings, &search_query);
-                }
-                UserEvent::PickedCustomSound(None) => {}
-                UserEvent::Backend(bev) => match bev {
-                    BackendEvent::StatusChanged { recording, text } => {
-                        if let Some(t) = tray.as_ref() {
-                            t.update(&settings.language, &settings.hotkey, recording);
-                        }
-                        let msg = serde_json::json!({
-                            "type": "status",
-                            "recording": recording,
-                            "text": text,
-                            "engine": engine.status()
-                        });
-                        push_js_event(&webview, &msg);
-                    }
-                    BackendEvent::ClipSaving { duration } => {
-                        let msg = serde_json::json!({
-                            "type": "clip_saving",
-                            "duration": duration
-                        });
-                        push_js_event(&webview, &msg);
-                    }
-                    BackendEvent::ClipSaved { path, duration } => {
-                        let file_name = std::path::Path::new(&path)
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("clip.mp4")
-                            .to_string();
-                        if settings.show_notification {
-                            let strings = i18n::get_strings(&settings.language);
-                            let saved_label = strings
-                                .get("HudTitleFormat")
-                                .or_else(|| strings.get("hudTitleFormat"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Replay saved ({0}s)")
-                                .to_string();
-                            hud::show_toast(
-                                &file_name,
-                                duration,
-                                &path,
-                                settings.theme != "Light",
-                                &saved_label,
-                            );
-                        }
-                        let msg = serde_json::json!({
-                            "type": "clip_saved",
-                            "path": path,
-                            "fileName": file_name,
-                            "duration": duration
-                        });
-                        push_js_event(&webview, &msg);
-                        push_state(&webview, &engine, &settings, &search_query);
-                    }
-                    BackendEvent::ErrorOccurred(err) => {
-                        let msg = serde_json::json!({
-                            "type": "error",
-                            "message": err
-                        });
-                        push_js_event(&webview, &msg);
-                    }
-                    BackendEvent::ThumbReady {
-                        clip_path,
-                        thumb_url,
-                    } => {
-                        let msg = serde_json::json!({
-                            "type": "thumb_ready",
-                            "clipPath": clip_path,
-                            "thumbUrl": thumb_url
-                        });
-                        push_js_event(&webview, &msg);
-                    }
-                    BackendEvent::ClipsChanged | BackendEvent::StateSync => {
-                        push_state(&webview, &engine, &settings, &search_query);
-                    }
-                    BackendEvent::ShowWindow => {
-                        show_and_activate(
-                            &window,
-                            hwnd_isize,
-                            &webview,
-                            ui_ready,
-                            &mut has_played_intro,
-                        );
-                    }
-                    BackendEvent::ExitApp => {
-                        shutdown_app(hwnd_isize, &engine, instance_mutex, control_flow);
-                    }
-                },
-            },
-            _ => {}
-        }
-    });
+    let mut app = RewindApp::new(proxy, instance_mutex, settings, engine, start_minimized);
+    event_loop.run_app(&mut app).expect("Rewind event loop failed");
 }
 
 fn resolve_start_minimized(settings: &AppSettings) -> bool {
     let mut start_min = settings.start_minimized;
     for arg in std::env::args().skip(1) {
         let lower = arg.to_ascii_lowercase();
-        if lower == "--minimized"
-            || lower == "-minimized"
-            || lower == "-silent"
-        {
+        if lower == "--minimized" || lower == "-minimized" || lower == "-silent" {
             start_min = true;
         } else if lower == "--show"
             || lower == "-show"
@@ -447,459 +1193,8 @@ fn resolve_start_minimized(settings: &AppSettings) -> bool {
         {
             start_min = false;
         }
-        // --autostart respects settings.start_minimized instead of forcing tray mode
     }
     start_min
-}
-
-fn handle_custom_protocol(
-    path: &str,
-    engine: &BufferEngine,
-) -> Response<Cow<'static, [u8]>> {
-    let clean_path = path.split('?').next().unwrap_or(path);
-    match clean_path {
-        "/" | "/index.html" => Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "text/html; charset=utf-8")
-            .body(Cow::Borrowed(INDEX_HTML))
-            .unwrap(),
-        "/styles.css" => Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "text/css; charset=utf-8")
-            .body(Cow::Borrowed(STYLES_CSS))
-            .unwrap(),
-        "/app.js" => Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "application/javascript; charset=utf-8")
-            .body(Cow::Borrowed(APP_JS))
-            .unwrap(),
-        "/assets/logo.png" => Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "image/png")
-            .body(Cow::Borrowed(LOGO_PNG))
-            .unwrap(),
-        p if p.starts_with("/thumb/") => {
-            let hash_part = p.trim_start_matches("/thumb/");
-            let hash = hash_part.strip_suffix(".jpg").unwrap_or(hash_part);
-            if let Some(thumb_path) = engine.thumb_cache_path_for_hash(hash) {
-                if let Ok(bytes) = std::fs::read(&thumb_path) {
-                    return Response::builder()
-                        .status(StatusCode::OK)
-                        .header("Content-Type", "image/jpeg")
-                        .header("Cache-Control", "public, max-age=86400")
-                        .body(Cow::Owned(bytes))
-                        .unwrap();
-                }
-            }
-            Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .body(Cow::Borrowed(&[] as &[u8]))
-                .unwrap()
-        }
-        _ => Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Cow::Borrowed(&[] as &[u8]))
-            .unwrap(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_ipc_command(
-    raw: &str,
-    window: &tao::window::Window,
-    hwnd: isize,
-    webview: &wry::WebView,
-    engine: &Arc<BufferEngine>,
-    settings: &mut AppSettings,
-    search_query: &mut String,
-    ui_ready: &mut bool,
-    has_played_intro: &mut bool,
-    tray: Option<&TrayController>,
-    proxy: &EventLoopProxy<UserEvent>,
-    _control_flow: &mut ControlFlow,
-) {
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return;
-    };
-    let Some(cmd) = val.get("cmd").and_then(|v| v.as_str()) else {
-        return;
-    };
-
-    match cmd {
-        "init" => {
-            *ui_ready = true;
-            push_state(webview, engine, settings, search_query);
-            maybe_play_intro(window, webview, *ui_ready, has_played_intro);
-        }
-        "drag_window" => unsafe {
-            let _ = ReleaseCapture();
-            let _ = SendMessageW(
-                HWND(hwnd as *mut _),
-                WM_NCLBUTTONDOWN,
-                WPARAM(HTCAPTION as usize),
-                LPARAM(0),
-            );
-        },
-        "minimize" | "close" | "hide_window" => {
-            window.set_visible(false);
-        }
-        "switch_tab" => {
-            if val.get("index").and_then(|v| v.as_i64()) == Some(0) {
-                push_state(webview, engine, settings, search_query);
-            }
-        }
-        "search_clips" => {
-            *search_query = val
-                .get("query")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            push_state(webview, engine, settings, search_query);
-        }
-        "play_clip" => {
-            if let Some(p) = val.get("path").and_then(|v| v.as_str()) {
-                native::open_file_default(p);
-            }
-        }
-        "reveal_clip" => {
-            if let Some(p) = val.get("path").and_then(|v| v.as_str()) {
-                native::reveal_in_explorer(p);
-            }
-        }
-        "delete_clip" => {
-            if let Some(p) = val.get("path").and_then(|v| v.as_str()) {
-                let _ = engine.delete_clip(p);
-                push_state(webview, engine, settings, search_query);
-            }
-        }
-        "trim_clip" => {
-            let path = val
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let start_sec = val.get("startSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let end_sec = val.get("endSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            if !path.is_empty() && end_sec > start_sec {
-                let eng = Arc::clone(engine);
-                let p_clone = proxy.clone();
-                std::thread::spawn(move || {
-                    let res = eng.trim_clip(path, start_sec, end_sec);
-                    let _ = p_clone.send_event(UserEvent::TrimDone(res));
-                });
-            }
-        }
-        "open_clips_folder" => {
-            ensure_and_open_clips_folder(&settings.clips_folder);
-        }
-        "pick_clips_folder" => {
-            let initial = settings.clips_folder.clone();
-            let p_clone = proxy.clone();
-            std::thread::spawn(move || {
-                let mut dlg = rfd::FileDialog::new();
-                if !initial.is_empty() {
-                    dlg = dlg.set_directory(&initial);
-                }
-                let picked = dlg.pick_folder();
-                let _ = p_clone.send_event(UserEvent::PickedFolder(picked));
-            });
-        }
-        "pick_custom_sound" => {
-            let p_clone = proxy.clone();
-            std::thread::spawn(move || {
-                let picked = rfd::FileDialog::new()
-                    .add_filter("Audio Files", &["wav", "mp3"])
-                    .pick_file();
-                let _ = p_clone.send_event(UserEvent::PickedCustomSound(picked));
-            });
-        }
-        "save_clip" => {
-            let dur_override = val
-                .get("durationOverride")
-                .and_then(|v| v.as_i64())
-                .map(|n| n as i32);
-            engine.save_clip(dur_override);
-        }
-        "toggle_buffer" => {
-            toggle_buffer(engine, settings);
-            if let Some(t) = tray {
-                t.update(&settings.language, &settings.hotkey, engine.status().is_recording);
-            }
-            push_state(webview, engine, settings, search_query);
-        }
-        "set_theme" => {
-            let theme = val.get("theme").and_then(|v| v.as_str()).unwrap_or("Dark");
-            settings.theme = if theme == "Light" {
-                "Light".to_string()
-            } else {
-                "Dark".to_string()
-            };
-            cfg::save_settings(settings);
-            native::apply_dwm_attributes(hwnd, settings.theme != "Light");
-            let bg = if settings.theme == "Light" {
-                (244, 245, 247, 255)
-            } else {
-                (8, 8, 10, 255)
-            };
-            let _ = webview.set_background_color(bg);
-            push_state(webview, engine, settings, search_query);
-        }
-        "set_language" => {
-            if let Some(lang) = val.get("language").and_then(|v| v.as_str()) {
-                settings.language = lang.to_string();
-                cfg::save_settings(settings);
-                if let Some(t) = tray {
-                    t.update(&settings.language, &settings.hotkey, engine.status().is_recording);
-                }
-                push_state(webview, engine, settings, search_query);
-            }
-        }
-        "update_volumes" => {
-            if let Some(sys_v) = val.get("systemVolumePercent").and_then(|v| v.as_i64()) {
-                settings.system_volume_percent = (sys_v as i32).clamp(0, 1000);
-            }
-            if let Some(mic_v) = val.get("micVolumePercent").and_then(|v| v.as_i64()) {
-                settings.mic_volume_percent = (mic_v as i32).clamp(0, 1000);
-            }
-            engine.update_audio_volumes(settings.system_volume_percent, settings.mic_volume_percent);
-            if val.get("save").and_then(|v| v.as_bool()).unwrap_or(false) {
-                cfg::save_settings(settings);
-            }
-        }
-        "set_autostart" => {
-            if let Some(en) = val.get("enabled").and_then(|v| v.as_bool()) {
-                let _ = cfg::set_autostart(en);
-                settings.auto_start = cfg::is_autostart_enabled();
-                cfg::save_settings(settings);
-                push_state(webview, engine, settings, search_query);
-            }
-        }
-        "set_desktop_shortcut" => {
-            if let Some(en) = val.get("enabled").and_then(|v| v.as_bool()) {
-                let _ = cfg::set_desktop_shortcut(en);
-                push_state(webview, engine, settings, search_query);
-            }
-        }
-        "set_start_menu_shortcut" => {
-            if let Some(en) = val.get("enabled").and_then(|v| v.as_bool()) {
-                let _ = cfg::set_start_menu_shortcut(en);
-                push_state(webview, engine, settings, search_query);
-            }
-        }
-        "update_setting" => {
-            handle_update_setting(
-                &val,
-                hwnd,
-                webview,
-                engine,
-                settings,
-                search_query,
-                tray,
-            );
-        }
-        _ => {}
-    }
-}
-
-fn handle_update_setting(
-    val: &Value,
-    hwnd: isize,
-    webview: &wry::WebView,
-    engine: &Arc<BufferEngine>,
-    settings: &mut AppSettings,
-    search_query: &str,
-    tray: Option<&TrayController>,
-) {
-    let Some(key) = val.get("key").and_then(|v| v.as_str()) else {
-        return;
-    };
-
-    let mut need_restart = false;
-    let mut need_hotkey_reg = false;
-
-    match key {
-        "SelectedDisplay" => {
-            if let Some(idx) = val.get("index").and_then(|v| v.as_i64()) {
-                settings.selected_display_index = idx as i32;
-            }
-            if let Some(dev) = val.get("deviceName").and_then(|v| v.as_str()) {
-                settings.selected_display_device = dev.to_string();
-            }
-            need_restart = true;
-        }
-        "CaptureEngine" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_str()) {
-                settings.capture_engine = if v == "GDI" { "GDI" } else { "DirectX" }.to_string();
-                need_restart = true;
-            }
-        }
-        "CaptureCursor" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_bool()) {
-                settings.capture_cursor = v;
-                need_restart = true;
-            }
-        }
-        "ClipDuration" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_i64()) {
-                settings.clip_duration = (v as i32).clamp(5, 600);
-                need_restart = true;
-            }
-        }
-        "Fps" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_i64()) {
-                settings.fps = (v as i32).clamp(15, 360);
-                need_restart = true;
-            }
-        }
-        "Bitrate" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_str()) {
-                settings.bitrate = v.to_string();
-                need_restart = true;
-            }
-        }
-        "SelectedMicId" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_str()) {
-                settings.selected_mic_id = v.to_string();
-                need_restart = true;
-            }
-        }
-        "SeparateAudioTracks" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_bool()) {
-                settings.separate_audio_tracks = v;
-                need_restart = true;
-            }
-        }
-        "PlaySound" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_bool()) {
-                settings.play_sound = v;
-            }
-        }
-        "SoundPreset" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_str()) {
-                settings.sound_preset = v.to_string();
-                cfg::save_settings(settings);
-                sound::configure(settings);
-                sound::play_preview(&settings.sound_preset, &settings.custom_sound_path);
-                push_state(webview, engine, settings, search_query);
-                return;
-            }
-        }
-        "Hotkey" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_str()) {
-                let clean = v.trim().to_ascii_uppercase();
-                if native::parse_hotkey(&clean).is_some() {
-                    settings.hotkey = clean;
-                    need_hotkey_reg = true;
-                }
-            }
-        }
-        "SecondaryHotkeyEnabled" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_bool()) {
-                settings.secondary_hotkey_enabled = v;
-                need_hotkey_reg = true;
-            }
-        }
-        "SecondaryHotkey" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_str()) {
-                let clean = v.trim().to_ascii_uppercase();
-                if native::parse_hotkey(&clean).is_some() {
-                    settings.secondary_hotkey = clean;
-                    need_hotkey_reg = true;
-                }
-            }
-        }
-        "SecondaryClipDuration" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_i64()) {
-                settings.secondary_clip_duration = (v as i32).clamp(5, 600);
-                need_restart = true;
-            }
-        }
-        "ShowNotification" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_bool()) {
-                settings.show_notification = v;
-            }
-        }
-        "AdvancedMode" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_bool()) {
-                settings.advanced_mode = v;
-            }
-        }
-        "StartMinimized" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_bool()) {
-                settings.start_minimized = v;
-            }
-        }
-        "StorageLimitEnabled" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_bool()) {
-                settings.storage_limit_enabled = v;
-                cfg::save_settings(settings);
-                engine.update_settings(settings.clone());
-                if v {
-                    engine.enforce_storage_limits();
-                }
-                push_state(webview, engine, settings, search_query);
-                return;
-            }
-        }
-        "MaxStorageLimitGB" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_i64()) {
-                settings.max_storage_limit_gb = v as i32;
-                cfg::save_settings(settings);
-                engine.update_settings(settings.clone());
-                if settings.storage_limit_enabled {
-                    engine.enforce_storage_limits();
-                }
-                push_state(webview, engine, settings, search_query);
-                return;
-            }
-        }
-        "MaxClipAgeDays" => {
-            if let Some(v) = val.get("value").and_then(|x| x.as_i64()) {
-                settings.max_clip_age_days = v as i32;
-                cfg::save_settings(settings);
-                engine.update_settings(settings.clone());
-                if settings.max_clip_age_days > 0 {
-                    engine.enforce_storage_limits();
-                }
-                push_state(webview, engine, settings, search_query);
-                return;
-            }
-        }
-        _ => return,
-    }
-
-    cfg::save_settings(settings);
-    engine.update_settings(settings.clone());
-
-    if need_hotkey_reg {
-        register_global_hotkeys(hwnd, settings);
-        if let Some(t) = tray {
-            t.update(&settings.language, &settings.hotkey, engine.status().is_recording);
-        }
-    }
-
-    if need_restart && engine.status().is_recording {
-        let eng_bg = Arc::clone(engine);
-        std::thread::spawn(move || {
-            eng_bg.restart();
-        });
-    }
-
-    push_state(webview, engine, settings, search_query);
-}
-
-fn toggle_buffer(engine: &Arc<BufferEngine>, settings: &mut AppSettings) {
-    if engine.status().is_recording {
-        engine.stop();
-        settings.buffer_active = false;
-    } else {
-        settings.buffer_active = true;
-        let eng_bg = Arc::clone(engine);
-        std::thread::spawn(move || {
-            eng_bg.start();
-        });
-    }
-    cfg::save_settings(settings);
 }
 
 fn ensure_and_open_clips_folder(folder: &str) {
@@ -910,135 +1205,124 @@ fn ensure_and_open_clips_folder(folder: &str) {
     native::open_folder(folder);
 }
 
-fn build_snapshot(
-    engine: &BufferEngine,
-    settings: &AppSettings,
-    search_query: &str,
-) -> AppStateSnapshot {
-    let (clips, total_clips, total_mb) = engine.list_clips(search_query);
-    let system = SystemStatus {
-        desktop_shortcut: cfg::is_desktop_shortcut_created(),
-        start_menu_shortcut: cfg::is_start_menu_shortcut_created(),
-        auto_start: cfg::is_autostart_enabled(),
-        monitors: native::enumerate_monitors(),
-        microphones: native::enumerate_microphones(),
-    };
-    AppStateSnapshot {
-        settings: settings.clone(),
-        strings: i18n::get_strings(&settings.language),
-        engine: engine.status(),
-        system,
-        clips,
-        total_clips,
-        total_mb,
-        search_query: search_query.to_string(),
+fn install_windows_fonts(ctx: &egui::Context) {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let segoe_path = PathBuf::from(&windir).join("Fonts").join("segoeui.ttf");
+    if let Ok(bytes) = std::fs::read(&segoe_path) {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "segoe_ui".to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            fam.insert(0, "segoe_ui".to_owned());
+        }
+        ctx.set_fonts(fonts);
     }
 }
 
-fn push_state(
-    webview: &wry::WebView,
-    engine: &BufferEngine,
-    settings: &AppSettings,
-    search_query: &str,
-) {
-    let snapshot = build_snapshot(engine, settings, search_query);
-    let msg = serde_json::json!({
-        "type": "state",
-        "snapshot": snapshot
-    });
-    push_js_event(webview, &msg);
+fn decode_image_file(path: &std::path::Path) -> Option<ColorImage> {
+    let bytes = std::fs::read(path).ok()?;
+    decode_image_bytes(&bytes)
 }
 
-fn push_js_event(webview: &wry::WebView, msg: &Value) {
-    if let Ok(json_str) = serde_json::to_string(msg) {
-        let script = format!("window.__rewindReceive && window.__rewindReceive({});", json_str);
-        let _ = webview.evaluate_script(&script);
+fn decode_image_bytes(bytes: &[u8]) -> Option<ColorImage> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+}
+
+fn load_winit_window_icon() -> Option<WinitIcon> {
+    let img = image::load_from_memory(LOGO_PNG).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    WinitIcon::from_rgba(img.into_raw(), w, h).ok()
+}
+
+fn hit_test_resize_border(
+    pos: PhysicalPosition<f64>,
+    size: PhysicalSize<u32>,
+) -> Option<ResizeDirection> {
+    let m = 6.0;
+    let w = size.width as f64;
+    let h = size.height as f64;
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let left = pos.x < m;
+    let right = pos.x >= w - m;
+    let top = pos.y < m;
+    let bottom = pos.y >= h - m;
+    match (left, right, top, bottom) {
+        (true, false, true, false) => Some(ResizeDirection::NorthWest),
+        (false, true, true, false) => Some(ResizeDirection::NorthEast),
+        (true, false, false, true) => Some(ResizeDirection::SouthWest),
+        (false, true, false, true) => Some(ResizeDirection::SouthEast),
+        (true, false, false, false) => Some(ResizeDirection::West),
+        (false, true, false, false) => Some(ResizeDirection::East),
+        (false, false, true, false) => Some(ResizeDirection::North),
+        (false, false, false, true) => Some(ResizeDirection::South),
+        _ => None,
     }
 }
 
-fn maybe_play_intro(
-    window: &tao::window::Window,
-    webview: &wry::WebView,
-    ui_ready: bool,
-    has_played_intro: &mut bool,
-) {
-    if ui_ready && !*has_played_intro && window.is_visible() {
-        *has_played_intro = true;
-        let msg = serde_json::json!({ "type": "play_intro" });
-        push_js_event(webview, &msg);
+fn resize_cursor(dir: ResizeDirection) -> CursorIcon {
+    match dir {
+        ResizeDirection::North | ResizeDirection::South => CursorIcon::NsResize,
+        ResizeDirection::East | ResizeDirection::West => CursorIcon::EwResize,
+        ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::NwseResize,
+        ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::NeswResize,
     }
 }
 
-fn show_and_activate(
-    window: &tao::window::Window,
-    hwnd: isize,
-    webview: &wry::WebView,
-    ui_ready: bool,
-    has_played_intro: &mut bool,
-) {
-    window.set_visible(true);
-    window.set_minimized(false);
-    window.set_focus();
-    unsafe {
-        let h = HWND(hwnd as *mut _);
-        let _ = ShowWindow(h, SW_SHOW);
-        let _ = ShowWindow(h, SW_RESTORE);
-        let _ = SetForegroundWindow(h);
-    }
-    maybe_play_intro(window, webview, ui_ready, has_played_intro);
-}
-
-fn toggle_window_visibility(
-    window: &tao::window::Window,
-    hwnd: isize,
-    webview: &wry::WebView,
-    ui_ready: bool,
-    has_played_intro: &mut bool,
-) {
-    if window.is_visible() && !window.is_minimized() {
-        window.set_visible(false);
-    } else {
-        show_and_activate(window, hwnd, webview, ui_ready, has_played_intro);
-    }
-}
-
-fn register_global_hotkeys(hwnd_isize: isize, settings: &AppSettings) {
+fn register_global_hotkeys(hwnd_isize: isize, settings: &AppSettings) -> Option<String> {
     let hwnd = HWND(hwnd_isize as *mut _);
+    let mut failed_keys = Vec::new();
     unsafe {
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_SECONDARY_ID);
 
         if let Some((mods, vk)) = native::parse_hotkey(&settings.hotkey) {
-            let _ = RegisterHotKey(hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk);
-        }
-        if settings.secondary_hotkey_enabled && !settings.secondary_hotkey.is_empty() {
-            if let Some((mods2, vk2)) = native::parse_hotkey(&settings.secondary_hotkey) {
-                let _ = RegisterHotKey(hwnd, HOTKEY_SECONDARY_ID, HOT_KEY_MODIFIERS(mods2), vk2);
+            if RegisterHotKey(hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk).is_err() {
+                failed_keys.push(settings.hotkey.clone());
             }
         }
+        if settings.secondary_hotkey_enabled {
+            if let Some((mods, vk)) = native::parse_hotkey(&settings.secondary_hotkey) {
+                if RegisterHotKey(hwnd, HOTKEY_SECONDARY_ID, HOT_KEY_MODIFIERS(mods), vk).is_err() {
+                    failed_keys.push(settings.secondary_hotkey.clone());
+                }
+            }
+        }
+    }
+    if failed_keys.is_empty() {
+        None
+    } else {
+        let t = i18n::strings_for_lang(&settings.language);
+        Some(
+            t.hotkey_register_error_format
+                .replace("{0}", &failed_keys.join(", ")),
+        )
     }
 }
 
 fn install_win32_hook(hwnd_isize: isize) {
-    let showme = native::showme_message_id() as isize;
-    SHOWME_MSG_ID.store(showme, Ordering::SeqCst);
-
+    let hwnd = HWND(hwnd_isize as *mut _);
+    SHOWME_MSG_ID.store(native::showme_message_id() as isize, Ordering::SeqCst);
     unsafe {
-        let hwnd = HWND(hwnd_isize as *mut _);
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
-        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, hook_wnd_proc as *const () as isize);
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, hook_wndproc as *const () as isize);
         OLD_WNDPROC.store(prev, Ordering::SeqCst);
     }
 }
 
-unsafe extern "system" fn hook_wnd_proc(
+unsafe extern "system" fn hook_wndproc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let showme = SHOWME_MSG_ID.load(Ordering::SeqCst) as u32;
-    if showme != 0 && msg == showme {
+    let showme_id = SHOWME_MSG_ID.load(Ordering::SeqCst) as u32;
+    if showme_id != 0 && msg == showme_id {
         if let Some(proxy) = HOOK_PROXY.get() {
             let _ = proxy.send_event(UserEvent::Backend(BackendEvent::ShowWindow));
         }
@@ -1100,7 +1384,7 @@ fn shutdown_app(
     hwnd_isize: isize,
     engine: &BufferEngine,
     instance_mutex: isize,
-    control_flow: &mut ControlFlow,
+    event_loop: &ActiveEventLoop,
 ) {
     IS_EXITING.store(true, Ordering::SeqCst);
     unsafe {
@@ -1113,71 +1397,5 @@ fn shutdown_app(
         }
     }
     engine.dispose();
-    *control_flow = ControlFlow::Exit;
-}
-
-fn load_tao_window_icon() -> Option<TaoIcon> {
-    if APP_ICO.len() < 6 {
-        return None;
-    }
-    let ico_type = u16::from_le_bytes([APP_ICO[2], APP_ICO[3]]);
-    let count = u16::from_le_bytes([APP_ICO[4], APP_ICO[5]]) as usize;
-    if ico_type != 1 || count == 0 || APP_ICO.len() < 6 + count * 16 {
-        return None;
-    }
-
-    for i in 0..count {
-        let off = 6 + i * 16;
-        let w = if APP_ICO[off] == 0 { 256 } else { APP_ICO[off] as u32 };
-        let h = if APP_ICO[off + 1] == 0 { 256 } else { APP_ICO[off + 1] as u32 };
-        let size = u32::from_le_bytes([
-            APP_ICO[off + 8],
-            APP_ICO[off + 9],
-            APP_ICO[off + 10],
-            APP_ICO[off + 11],
-        ]) as usize;
-        let img_off = u32::from_le_bytes([
-            APP_ICO[off + 12],
-            APP_ICO[off + 13],
-            APP_ICO[off + 14],
-            APP_ICO[off + 15],
-        ]) as usize;
-        if img_off + size > APP_ICO.len() || size < 40 {
-            continue;
-        }
-        if &APP_ICO[img_off..img_off + 4] == b"\x89PNG" {
-            continue;
-        }
-        let bpp = u16::from_le_bytes([APP_ICO[img_off + 14], APP_ICO[img_off + 15]]);
-        if bpp != 32 {
-            continue;
-        }
-        let dib_size = u32::from_le_bytes([
-            APP_ICO[img_off],
-            APP_ICO[img_off + 1],
-            APP_ICO[img_off + 2],
-            APP_ICO[img_off + 3],
-        ]) as usize;
-        let pixels_off = img_off + dib_size;
-        let row_bytes = (w as usize) * 4;
-        let total_bytes = row_bytes * (h as usize);
-        if pixels_off + total_bytes > APP_ICO.len() {
-            continue;
-        }
-        let mut rgba = vec![0u8; total_bytes];
-        for y in 0..(h as usize) {
-            let src_row = pixels_off + ((h as usize - 1 - y) * row_bytes);
-            let dst_row = y * row_bytes;
-            for x in 0..(w as usize) {
-                rgba[dst_row + x * 4] = APP_ICO[src_row + x * 4 + 2];
-                rgba[dst_row + x * 4 + 1] = APP_ICO[src_row + x * 4 + 1];
-                rgba[dst_row + x * 4 + 2] = APP_ICO[src_row + x * 4];
-                rgba[dst_row + x * 4 + 3] = APP_ICO[src_row + x * 4 + 3];
-            }
-        }
-        if let Ok(icon) = TaoIcon::from_rgba(rgba, w, h) {
-            return Some(icon);
-        }
-    }
-    None
+    event_loop.exit();
 }

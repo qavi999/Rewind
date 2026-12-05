@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Media::Audio::{
-    PlaySoundW, SND_ALIAS, SND_FILENAME, SND_MEMORY, SND_NODEFAULT, SND_SYNC,
+    PlaySoundW, SND_ALIAS, SND_FILENAME, SND_MEMORY, SND_NODEFAULT, SND_PURGE, SND_SYNC,
 };
 use windows::Win32::Media::Multimedia::mciSendStringW;
 use windows::Win32::Storage::FileSystem::GetShortPathNameW;
@@ -34,6 +34,8 @@ static SOUND_STATE: Mutex<SoundState> = Mutex::new(SoundState {
     custom_path: String::new(),
 });
 static PLAYBACK_LOCK: Mutex<()> = Mutex::new(());
+static ACTIVE_MCI_ALIAS: Mutex<Option<String>> = Mutex::new(None);
+static PLAY_GEN: AtomicU64 = AtomicU64::new(0);
 static ALIAS_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn sounds_dir() -> PathBuf {
@@ -122,12 +124,29 @@ pub fn play_preview(preset: &str, custom_path: &str) {
     play_async(p, custom_path.to_string());
 }
 
+fn stop_active_playback() {
+    unsafe {
+        let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
+    }
+    if let Ok(mut guard) = ACTIVE_MCI_ALIAS.lock() {
+        if let Some(alias) = guard.take() {
+            let _ = mci_send(&format!("stop {}", alias));
+            let _ = mci_send(&format!("close {}", alias));
+        }
+    }
+}
+
 fn play_async(preset: String, custom_path: String) {
+    let my_gen = PLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    stop_active_playback();
     std::thread::spawn(move || {
         let bank = init_bank();
         let _guard = PLAYBACK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if PLAY_GEN.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
 
-        if preset.eq_ignore_ascii_case("Custom")
+        if preset.trim().eq_ignore_ascii_case("Custom")
             && !custom_path.is_empty()
             && Path::new(&custom_path).exists()
         {
@@ -147,10 +166,10 @@ fn play_async(preset: String, custom_path: String) {
             return;
         }
 
-        let wav_data: &[u8] = match preset.as_str() {
-            "Shutter" => &bank.shutter_wav,
-            "Ding" => &bank.ding_wav,
-            "Retro" => &bank.retro_wav,
+        let wav_data: &[u8] = match preset.trim().to_ascii_lowercase().as_str() {
+            "shutter" => &bank.shutter_wav,
+            "ding" => &bank.ding_wav,
+            "retro" => &bank.retro_wav,
             _ => &bank.default_wav,
         };
 
@@ -193,10 +212,10 @@ fn get_mci_safe_path(file_path: &str) -> String {
         if len > buf.len() as u32 {
             buf.resize(len as usize + 1, 0);
             let len2 = GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf));
-            if len2 > 0 {
+            if len2 > 0 && (len2 as usize) < buf.len() {
                 return String::from_utf16_lossy(&buf[..len2 as usize]);
             }
-        } else if len > 0 {
+        } else if len > 0 && (len as usize) < buf.len() {
             return String::from_utf16_lossy(&buf[..len as usize]);
         }
     }
@@ -221,8 +240,16 @@ fn play_file_via_mci(file_path: &str) {
     }
 
     if res == 0 {
+        if let Ok(mut guard) = ACTIVE_MCI_ALIAS.lock() {
+            *guard = Some(alias.clone());
+        }
         let play_cmd = format!("play {} from 0 wait", alias);
         let _ = mci_send(&play_cmd);
+        if let Ok(mut guard) = ACTIVE_MCI_ALIAS.lock() {
+            if guard.as_deref() == Some(alias.as_str()) {
+                *guard = None;
+            }
+        }
         let close_cmd = format!("close {}", alias);
         let _ = mci_send(&close_cmd);
     } else {

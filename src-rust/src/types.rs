@@ -33,12 +33,22 @@ pub struct AppSettings {
     pub max_storage_limit_gb: i32,
     pub max_clip_age_days: i32,
     pub capture_engine: String,
+    pub gdrive_enabled: bool,
+    pub gdrive_sync_mode: String,
+    pub gdrive_folder_name: String,
+    pub gdrive_client_id: String,
+    pub gdrive_client_secret: String,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             capture_engine: "DirectX".to_string(),
+            gdrive_enabled: false,
+            gdrive_sync_mode: "Manual".to_string(),
+            gdrive_folder_name: "Rewind Clips".to_string(),
+            gdrive_client_id: String::new(),
+            gdrive_client_secret: String::new(),
             language: "pl".to_string(),
             advanced_mode: false,
             separate_audio_tracks: false,
@@ -121,6 +131,7 @@ pub struct SystemStatus {
     pub microphones: Vec<String>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppStateSnapshot {

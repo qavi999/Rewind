@@ -32,7 +32,7 @@ impl TrayController {
         let menu = Menu::new();
 
         let item_header = MenuItem::new(
-            get_str(&strings, "TrayHeader", "Rewind v0.3"),
+            get_str(&strings, "TrayHeader", "Rewind v0.4"),
             false,
             None,
         );
@@ -112,7 +112,7 @@ impl TrayController {
             .set_tooltip(Some(format!("Rewind [{}]", hotkey)));
 
         self.item_header
-            .set_text(get_str(&strings, "TrayHeader", "Rewind v0.3"));
+            .set_text(get_str(&strings, "TrayHeader", "Rewind v0.4"));
         self.item_status
             .set_text(status_text(&strings, is_recording));
         self.item_save.set_text(format!(

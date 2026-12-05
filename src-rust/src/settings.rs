@@ -144,6 +144,10 @@ fn get_config_path() -> PathBuf {
         .clone()
 }
 
+pub fn gdrive_state_path() -> PathBuf {
+    get_config_path().with_file_name("gdrive_state.json")
+}
+
 fn validate_hotkey_or_default(hotkey: &str, default_hotkey: &str) -> String {
     let trimmed = hotkey.trim();
     if trimmed.is_empty() || native::parse_hotkey(trimmed).is_none() {
@@ -203,6 +207,16 @@ fn normalize_and_validate_settings(s: &mut AppSettings) {
     }
     if s.capture_engine.is_empty() {
         s.capture_engine = "DirectX".to_string();
+    }
+    if s.gdrive_sync_mode.eq_ignore_ascii_case("Auto") {
+        s.gdrive_sync_mode = "Auto".to_string();
+    } else {
+        s.gdrive_sync_mode = "Manual".to_string();
+    }
+    if s.gdrive_folder_name.trim().is_empty() {
+        s.gdrive_folder_name = "Rewind Clips".to_string();
+    } else {
+        s.gdrive_folder_name = s.gdrive_folder_name.trim().to_string();
     }
 
     s.auto_start = is_autostart_enabled();
@@ -284,12 +298,14 @@ pub fn load_settings() -> AppSettings {
                 let saved_auto_start = parsed.auto_start;
                 let has_legacy_run = has_legacy_autostart_entry();
                 let mut repaired = false;
-                if (saved_auto_start || has_legacy_run) && !is_startup_approved_disabled() {
+                if saved_auto_start && !is_startup_approved_disabled() {
                     if !is_autostart_enabled() || run_entry_needs_autostart_arg_upgrade() {
                         repaired = set_autostart(true);
                     } else if has_legacy_run {
                         cleanup_legacy_autostart_entries();
                     }
+                } else if !saved_auto_start && has_legacy_run {
+                    cleanup_legacy_autostart_entries();
                 }
                 normalize_and_validate_settings(&mut parsed);
                 if repaired || saved_auto_start != parsed.auto_start {
@@ -868,8 +884,11 @@ pub fn set_desktop_shortcut(enable: bool) -> bool {
         }
         ok
     } else {
-        if lnk.exists() && fs::remove_file(&lnk).is_err() {
-            return false;
+        if lnk.exists() {
+            if fs::remove_file(&lnk).is_err() {
+                return false;
+            }
+            notify_shell(None);
         }
         true
     }
@@ -930,8 +949,8 @@ mod tests {
     #[test]
     fn autostart_helpers_parse_paths_and_approval_bytes() {
         assert_eq!(
-            extract_exe_from_run_cmd(r#""E:\clipowanie\builds\v0.3\rust\Rewind.exe" --minimized"#),
-            Some(PathBuf::from(r"E:\clipowanie\builds\v0.3\rust\Rewind.exe"))
+            extract_exe_from_run_cmd(r#""E:\clipowanie\builds\v0.4\rust\Rewind.exe" --minimized"#),
+            Some(PathBuf::from(r"E:\clipowanie\builds\v0.4\rust\Rewind.exe"))
         );
         assert_eq!(
             extract_exe_from_run_cmd(r"C:\Program Files\Rewind\Rewind.exe --minimized"),

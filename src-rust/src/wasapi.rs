@@ -14,7 +14,7 @@ use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eMultimedia, eRender, IAudioCaptureClient, IAudioClient,
     IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    DEVICE_STATE_ACTIVE,
+    DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
@@ -31,6 +31,8 @@ const AUDCLNT_E_DEVICE_INVALIDATED: i32 = 0x8889_0004u32 as i32;
 const AUDCLNT_E_RESOURCES_INVALIDATED: i32 = 0x8889_0026u32 as i32;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: windows::core::GUID =
+    windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: windows::core::GUID::from_u128(0xA45C254E_DF1C_4EFD_8020_67D146A850E0),
@@ -77,6 +79,7 @@ impl Drop for ComMtaGuard {
 struct SharedState {
     is_running: AtomicBool,
     pipe_connected: AtomicBool,
+    rate_frozen: AtomicBool,
     sys_vol_bits: AtomicU32,
     mic_vol_bits: AtomicU32,
     sample_rate: AtomicU32,
@@ -110,6 +113,7 @@ impl WasapiLoopbackServer {
         let shared = Arc::new(SharedState {
             is_running: AtomicBool::new(false),
             pipe_connected: AtomicBool::new(false),
+            rate_frozen: AtomicBool::new(false),
             sys_vol_bits: AtomicU32::new(sys_vol.clamp(0.0, 10.0).to_bits()),
             mic_vol_bits: AtomicU32::new(mic_vol.clamp(0.0, 10.0).to_bits()),
             sample_rate: AtomicU32::new(48000),
@@ -194,6 +198,7 @@ impl WasapiLoopbackServer {
         {
             return;
         }
+        self.shared.rate_frozen.store(true, Ordering::SeqCst);
         let pipe_h = unsafe {
             let name_h = HSTRING::from(&self.shared.pipe_path);
             CreateNamedPipeW(
@@ -294,7 +299,30 @@ struct MicCapture {
     fmt: AudioFormatInfo,
 }
 
-struct MicResampler {
+unsafe fn parse_wave_format(p_fmt: *const WAVEFORMATEX, fallback_rate: u32) -> AudioFormatInfo {
+    let wf = std::ptr::read_unaligned(p_fmt);
+    let is_float = if wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT {
+        true
+    } else if wf.wFormatTag == WAVE_FORMAT_EXTENSIBLE && wf.cbSize >= 22 {
+        let ext = std::ptr::read_unaligned(p_fmt as *const WAVEFORMATEXTENSIBLE);
+        let sub_format = ext.SubFormat;
+        sub_format == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+    } else {
+        false
+    };
+    AudioFormatInfo {
+        channels: wf.nChannels as usize,
+        bits_per_sample: wf.wBitsPerSample as usize,
+        is_float,
+        sample_rate: if wf.nSamplesPerSec > 0 {
+            wf.nSamplesPerSec
+        } else {
+            fallback_rate
+        },
+    }
+}
+
+struct StereoResampler {
     resample_pos: f64,
     prev_l: f32,
     prev_r: f32,
@@ -302,7 +330,7 @@ struct MicResampler {
     scratch: Vec<f32>,
 }
 
-impl MicResampler {
+impl StereoResampler {
     fn new() -> Self {
         Self {
             resample_pos: 0.0,
@@ -316,6 +344,21 @@ impl MicResampler {
     fn reset(&mut self) {
         self.resample_pos = 0.0;
         self.has_prev = false;
+    }
+
+    fn push_silent_frames(&mut self, frames: u32, src_rate: u32, target_rate: u32, fifo: &mut VecDeque<f32>) {
+        let out_silent = if src_rate == target_rate || src_rate == 0 {
+            frames as usize
+        } else {
+            ((frames as f64 * target_rate as f64) / src_rate as f64).round() as usize
+        };
+        for _ in 0..(out_silent * 2) {
+            fifo.push_back(0.0);
+        }
+        self.prev_l = 0.0;
+        self.prev_r = 0.0;
+        self.has_prev = true;
+        self.resample_pos = 0.0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -332,66 +375,12 @@ impl MicResampler {
         if n == 0 || p_data.is_null() || fmt.channels == 0 {
             return;
         }
-        let channels = fmt.channels;
-        let total_raw = n * channels;
         let stereo_count = n * 2;
         if self.scratch.len() < stereo_count {
             self.scratch.resize(stereo_count * 2, 0.0);
         }
 
-        unsafe {
-            if fmt.is_float && fmt.bits_per_sample == 32 {
-                let samples = std::slice::from_raw_parts(p_data as *const f32, total_raw);
-                for i in 0..n {
-                    let s_l = samples[i * channels] * volume;
-                    let s_r = if channels > 1 {
-                        samples[i * channels + 1] * volume
-                    } else {
-                        s_l
-                    };
-                    self.scratch[i * 2] = s_l;
-                    self.scratch[i * 2 + 1] = s_r;
-                }
-            } else if fmt.bits_per_sample == 16 {
-                let samples = std::slice::from_raw_parts(p_data as *const i16, total_raw);
-                const INV16: f32 = 1.0 / 32768.0;
-                for i in 0..n {
-                    let s_l = (samples[i * channels] as f32 * INV16) * volume;
-                    let s_r = if channels > 1 {
-                        (samples[i * channels + 1] as f32 * INV16) * volume
-                    } else {
-                        s_l
-                    };
-                    self.scratch[i * 2] = s_l;
-                    self.scratch[i * 2 + 1] = s_r;
-                }
-            } else if fmt.bits_per_sample == 24 {
-                let bytes = std::slice::from_raw_parts(p_data, total_raw * 3);
-                const INV24: f32 = 1.0 / 8388608.0;
-                for i in 0..n {
-                    let base = i * channels * 3;
-                    let b0 = bytes[base] as i32;
-                    let b1 = bytes[base + 1] as i32;
-                    let b2 = (bytes[base + 2] as i8) as i32;
-                    let raw_l = (b2 << 16) | (b1 << 8) | b0;
-                    let s_l = (raw_l as f32 * INV24) * volume;
-                    let s_r = if channels > 1 {
-                        let rbase = base + 3;
-                        let rb0 = bytes[rbase] as i32;
-                        let rb1 = bytes[rbase + 1] as i32;
-                        let rb2 = (bytes[rbase + 2] as i8) as i32;
-                        let raw_r = (rb2 << 16) | (rb1 << 8) | rb0;
-                        (raw_r as f32 * INV24) * volume
-                    } else {
-                        s_l
-                    };
-                    self.scratch[i * 2] = s_l;
-                    self.scratch[i * 2 + 1] = s_r;
-                }
-            } else {
-                self.scratch[..stereo_count].fill(0.0);
-            }
-        }
+        extract_system_samples(p_data, frames, fmt, volume, &mut self.scratch);
 
         if fmt.sample_rate == 0 || fmt.sample_rate == target_rate {
             for &v in &self.scratch[..stereo_count] {
@@ -443,6 +432,26 @@ impl MicResampler {
     }
 }
 
+#[inline]
+fn downmix_frame_to_stereo<F>(channels: usize, volume: f32, mut read_ch: F) -> (f32, f32)
+where
+    F: FnMut(usize) -> f32,
+{
+    if channels == 1 {
+        let v = read_ch(0) * volume;
+        (v, v)
+    } else if channels == 2 {
+        (read_ch(0) * volume, read_ch(1) * volume)
+    } else {
+        let fl = read_ch(0);
+        let fr = read_ch(1);
+        let fc = if channels > 2 { read_ch(2) * 0.707 } else { 0.0 };
+        let sl = if channels > 4 { read_ch(4) * 0.707 } else { 0.0 };
+        let sr = if channels > 5 { read_ch(5) * 0.707 } else { 0.0 };
+        ((fl + fc + sl) * volume, (fr + fc + sr) * volume)
+    }
+}
+
 fn extract_system_samples(
     p_data: *const u8,
     frames: u32,
@@ -465,48 +474,54 @@ fn extract_system_samples(
                 for i in 0..n * 2 {
                     output[i] = samples[i] * volume;
                 }
-            } else if channels == 1 {
-                for i in 0..n {
-                    let v = samples[i] * volume;
-                    output[i * 2] = v;
-                    output[i * 2 + 1] = v;
-                }
             } else {
                 for i in 0..n {
                     let base = i * channels;
-                    let fl = samples[base];
-                    let fr = samples[base + 1];
-                    let fc = if channels > 2 {
-                        samples[base + 2] * 0.707
-                    } else {
-                        0.0
-                    };
-                    let sl = if channels > 4 {
-                        samples[base + 4] * 0.707
-                    } else {
-                        0.0
-                    };
-                    let sr = if channels > 5 {
-                        samples[base + 5] * 0.707
-                    } else {
-                        0.0
-                    };
-                    output[i * 2] = (fl + fc + sl) * volume;
-                    output[i * 2 + 1] = (fr + fc + sr) * volume;
+                    let (l, r) = downmix_frame_to_stereo(channels, volume, |c| samples[base + c]);
+                    output[i * 2] = l;
+                    output[i * 2 + 1] = r;
                 }
             }
-        } else if fmt.bits_per_sample == 16 {
+        } else if !fmt.is_float && fmt.bits_per_sample == 32 {
+            let samples = std::slice::from_raw_parts(p_data as *const i32, total_raw);
+            const INV32: f32 = 1.0 / 2_147_483_648.0;
+            for i in 0..n {
+                let base = i * channels;
+                let (l, r) =
+                    downmix_frame_to_stereo(channels, volume, |c| samples[base + c] as f32 * INV32);
+                output[i * 2] = l;
+                output[i * 2 + 1] = r;
+            }
+        } else if !fmt.is_float && fmt.bits_per_sample == 24 {
+            let bytes = std::slice::from_raw_parts(p_data, total_raw * 3);
+            const INV24: f32 = 1.0 / 8_388_608.0;
+            for i in 0..n {
+                let base = i * channels * 3;
+                let (l, r) = downmix_frame_to_stereo(channels, volume, |c| {
+                    let idx = base + c * 3;
+                    let b0 = bytes[idx] as i32;
+                    let b1 = bytes[idx + 1] as i32;
+                    let b2 = (bytes[idx + 2] as i8) as i32;
+                    ((b2 << 16) | (b1 << 8) | b0) as f32 * INV24
+                });
+                output[i * 2] = l;
+                output[i * 2 + 1] = r;
+            }
+        } else if !fmt.is_float && fmt.bits_per_sample == 16 {
             let samples = std::slice::from_raw_parts(p_data as *const i16, total_raw);
-            const INV16: f32 = 1.0 / 32768.0;
+            const INV16: f32 = 1.0 / 32_768.0;
             if channels == 2 {
                 for i in 0..n * 2 {
                     output[i] = (samples[i] as f32 * INV16) * volume;
                 }
             } else {
                 for i in 0..n {
-                    let v = (samples[i * channels] as f32 * INV16) * volume;
-                    output[i * 2] = v;
-                    output[i * 2 + 1] = v;
+                    let base = i * channels;
+                    let (l, r) = downmix_frame_to_stereo(channels, volume, |c| {
+                        samples[base + c] as f32 * INV16
+                    });
+                    output[i * 2] = l;
+                    output[i * 2 + 1] = r;
                 }
             }
         } else {
@@ -528,20 +543,17 @@ unsafe fn try_init_render_and_loop(
         return None;
     }
 
-    let wf = std::ptr::read_unaligned(p_sys_fmt);
-    if wf.nSamplesPerSec > 0 && !shared.sample_rate_detected.load(Ordering::Relaxed) {
+    let fallback_rate = shared.sample_rate.load(Ordering::Relaxed);
+    let sys_fmt = parse_wave_format(p_sys_fmt, fallback_rate);
+    if sys_fmt.sample_rate > 0
+        && !shared.rate_frozen.load(Ordering::Acquire)
+        && !shared.sample_rate_detected.load(Ordering::Relaxed)
+    {
         shared
             .sample_rate
-            .store(wf.nSamplesPerSec, Ordering::Relaxed);
+            .store(sys_fmt.sample_rate, Ordering::Relaxed);
         shared.sample_rate_detected.store(true, Ordering::Relaxed);
     }
-
-    let sys_fmt = AudioFormatInfo {
-        channels: wf.nChannels as usize,
-        bits_per_sample: wf.wBitsPerSample as usize,
-        is_float: wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT || wf.wFormatTag == WAVE_FORMAT_EXTENSIBLE,
-        sample_rate: wf.nSamplesPerSec,
-    };
 
     let init_render_res = render_client.Initialize(
         AUDCLNT_SHAREMODE_SHARED,
@@ -662,17 +674,7 @@ unsafe fn try_init_mic(
         return None;
     }
 
-    let wf = std::ptr::read_unaligned(p_fmt);
-    let fmt = AudioFormatInfo {
-        channels: wf.nChannels as usize,
-        bits_per_sample: wf.wBitsPerSample as usize,
-        is_float: wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT || wf.wFormatTag == WAVE_FORMAT_EXTENSIBLE,
-        sample_rate: if wf.nSamplesPerSec > 0 {
-            wf.nSamplesPerSec
-        } else {
-            default_rate
-        },
-    };
+    let fmt = parse_wave_format(p_fmt, default_rate);
 
     let init_res = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, p_fmt, None);
     CoTaskMemFree(Some(p_fmt as *const c_void));
@@ -771,23 +773,28 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
         };
 
     let mut render_loop = unsafe { try_init_render_and_loop(&enumerator, &shared) };
-    let sample_rate = shared.sample_rate.load(Ordering::Relaxed);
+    let pipe_rate = shared.sample_rate.load(Ordering::Relaxed).max(8000);
     let mut mic_cap = if shared.mic_enabled {
-        unsafe { try_init_mic(&enumerator, &shared.mic_device_id, sample_rate) }
+        unsafe { try_init_mic(&enumerator, &shared.mic_device_id, pipe_rate) }
     } else {
         None
     };
 
     let mut mic_fifo: VecDeque<f32> = VecDeque::with_capacity(19200);
-    let mut mic_resampler = MicResampler::new();
+    let mut mic_resampler = StereoResampler::new();
+    let mut sys_fifo: VecDeque<f32> = VecDeque::with_capacity(19200);
+    let mut sys_resampler = StereoResampler::new();
     let mut mix_floats: Vec<f32> = vec![0.0; 7680];
     let mut sys_stereo: Vec<f32> = vec![0.0; 3840];
     let mut last_write = Instant::now();
+    let mut last_dev_retry = Instant::now();
     let mut consecutive_errors = 0u32;
+    let mut mic_errors = 0u32;
     let mut needs_reset = false;
+    let mut needs_mic_reset = false;
 
     while shared.is_running.load(Ordering::Relaxed) {
-        let cur_rate = shared.sample_rate.load(Ordering::Relaxed).max(8000);
+        let cur_rate = pipe_rate;
         let sys_vol = f32::from_bits(shared.sys_vol_bits.load(Ordering::Relaxed));
         let mic_vol = f32::from_bits(shared.mic_vol_bits.load(Ordering::Relaxed));
 
@@ -815,59 +822,81 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
             }
         }
 
-        // B. Drain all available packets from Microphone
+        // B. Drain all available packets from Microphone (even when muted, to avoid stale buffer accumulation)
         if let Some(mic) = mic_cap.as_ref() {
-            if shared.mic_enabled && mic_vol > 0.001 {
-                unsafe {
-                    while let Ok(pkt) = mic.capture.GetNextPacketSize() {
-                        if pkt == 0 {
+            let mic_muted = !shared.mic_enabled || mic_vol <= 0.001;
+            if mic_muted {
+                mic_fifo.clear();
+            }
+            unsafe {
+                loop {
+                    match mic.capture.GetNextPacketSize() {
+                        Ok(0) => {
+                            mic_errors = 0;
                             break;
                         }
-                        let mut p_data = std::ptr::null_mut();
-                        let mut frames = 0u32;
-                        let mut flags = 0u32;
-                        if mic
-                            .capture
-                            .GetBuffer(&mut p_data, &mut frames, &mut flags, None, None)
-                            .is_ok()
-                        {
-                            if frames > 0 {
-                                if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
-                                    let out_silent = if mic.fmt.sample_rate == cur_rate || mic.fmt.sample_rate == 0 {
-                                        frames as usize
-                                    } else {
-                                        ((frames as f64 * cur_rate as f64) / mic.fmt.sample_rate as f64).round() as usize
-                                    };
-                                    for _ in 0..(out_silent * 2) {
-                                        mic_fifo.push_back(0.0);
+                        Ok(_) => {
+                            mic_errors = 0;
+                            let mut p_data = std::ptr::null_mut();
+                            let mut frames = 0u32;
+                            let mut flags = 0u32;
+                            match mic
+                                .capture
+                                .GetBuffer(&mut p_data, &mut frames, &mut flags, None, None)
+                            {
+                                Ok(()) => {
+                                    if frames > 0 && !mic_muted {
+                                        if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
+                                            mic_resampler.push_silent_frames(
+                                                frames,
+                                                mic.fmt.sample_rate,
+                                                cur_rate,
+                                                &mut mic_fifo,
+                                            );
+                                        } else {
+                                            mic_resampler.extract_to_fifo(
+                                                p_data,
+                                                frames,
+                                                &mic.fmt,
+                                                cur_rate,
+                                                mic_vol,
+                                                &mut mic_fifo,
+                                            );
+                                        }
                                     }
-                                    mic_resampler.prev_l = 0.0;
-                                    mic_resampler.prev_r = 0.0;
-                                    mic_resampler.has_prev = true;
-                                    mic_resampler.resample_pos = 0.0;
-                                } else {
-                                    mic_resampler.extract_to_fifo(
-                                        p_data,
-                                        frames,
-                                        &mic.fmt,
-                                        cur_rate,
-                                        mic_vol,
-                                        &mut mic_fifo,
-                                    );
+                                    let _ = mic.capture.ReleaseBuffer(frames);
+                                }
+                                Err(e) => {
+                                    mic_errors += 1;
+                                    let code = e.code().0;
+                                    if mic_errors > 15
+                                        || code == AUDCLNT_E_DEVICE_INVALIDATED
+                                        || code == AUDCLNT_E_RESOURCES_INVALIDATED
+                                    {
+                                        needs_mic_reset = true;
+                                    }
+                                    break;
                                 }
                             }
-                            let _ = mic.capture.ReleaseBuffer(frames);
-                        } else {
+                        }
+                        Err(e) => {
+                            mic_errors += 1;
+                            let code = e.code().0;
+                            if mic_errors > 15
+                                || code == AUDCLNT_E_DEVICE_INVALIDATED
+                                || code == AUDCLNT_E_RESOURCES_INVALIDATED
+                            {
+                                needs_mic_reset = true;
+                            }
                             break;
                         }
                     }
                 }
-                let max_mic_floats = (cur_rate as f64 * 0.15) as usize * 2;
-                let max_mic_floats = max_mic_floats.max(4800);
-                while mic_fifo.len() > max_mic_floats && mic_fifo.len() >= 2 {
-                    mic_fifo.pop_front();
-                    mic_fifo.pop_front();
-                }
+            }
+            let max_mic_floats = ((cur_rate as f64 * 0.15) as usize * 2).max(4800);
+            while mic_fifo.len() > max_mic_floats && mic_fifo.len() >= 2 {
+                mic_fifo.pop_front();
+                mic_fifo.pop_front();
             }
         }
 
@@ -894,14 +923,39 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
                                         let is_sys_silent =
                                             (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
                                                 || sys_vol < 0.001;
-                                        let n = frames as usize;
+                                        let sys_needs_resample = rl.sys_fmt.sample_rate != cur_rate
+                                            && rl.sys_fmt.sample_rate > 0;
 
-                                        if shared.separate_tracks {
-                                            let quad_samples = n * 4;
-                                            let stereo_samples = n * 2;
-                                            if mix_floats.len() < quad_samples {
-                                                mix_floats.resize(quad_samples * 2, 0.0);
+                                        let n = if sys_needs_resample {
+                                            if is_sys_silent {
+                                                sys_resampler.push_silent_frames(
+                                                    frames,
+                                                    rl.sys_fmt.sample_rate,
+                                                    cur_rate,
+                                                    &mut sys_fifo,
+                                                );
+                                            } else {
+                                                sys_resampler.extract_to_fifo(
+                                                    p_data,
+                                                    frames,
+                                                    &rl.sys_fmt,
+                                                    cur_rate,
+                                                    sys_vol,
+                                                    &mut sys_fifo,
+                                                );
                                             }
+                                            let out_frames = sys_fifo.len() / 2;
+                                            let stereo_samples = out_frames * 2;
+                                            if sys_stereo.len() < stereo_samples {
+                                                sys_stereo.resize(stereo_samples * 2, 0.0);
+                                            }
+                                            for i in 0..stereo_samples {
+                                                sys_stereo[i] = sys_fifo.pop_front().unwrap_or(0.0);
+                                            }
+                                            out_frames
+                                        } else {
+                                            let raw_frames = frames as usize;
+                                            let stereo_samples = raw_frames * 2;
                                             if sys_stereo.len() < stereo_samples {
                                                 sys_stereo.resize(stereo_samples * 2, 0.0);
                                             }
@@ -916,55 +970,59 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
                                                     &mut sys_stereo,
                                                 );
                                             }
-                                            for i in 0..n {
-                                                let (mic_l, mic_r) = dequeue_mic_pair(&mut mic_fifo);
-                                                mix_floats[i * 4] = sys_stereo[i * 2];
-                                                mix_floats[i * 4 + 1] = sys_stereo[i * 2 + 1];
-                                                mix_floats[i * 4 + 2] = mic_l;
-                                                mix_floats[i * 4 + 3] = mic_r;
-                                            }
-                                            if !write_pipe_all(
-                                                pipe_h,
-                                                f32_slice_as_bytes(&mix_floats[..quad_samples]),
-                                            ) {
-                                                pipe_broken = true;
+                                            raw_frames
+                                        };
+
+                                        if n > 0 {
+                                            if shared.separate_tracks {
+                                                let quad_samples = n * 4;
+                                                if mix_floats.len() < quad_samples {
+                                                    mix_floats.resize(quad_samples * 2, 0.0);
+                                                }
+                                                for i in 0..n {
+                                                    let (mic_l, mic_r) =
+                                                        dequeue_mic_pair(&mut mic_fifo);
+                                                    mix_floats[i * 4] = sys_stereo[i * 2];
+                                                    mix_floats[i * 4 + 1] = sys_stereo[i * 2 + 1];
+                                                    mix_floats[i * 4 + 2] = mic_l;
+                                                    mix_floats[i * 4 + 3] = mic_r;
+                                                }
+                                                if !write_pipe_all(
+                                                    pipe_h,
+                                                    f32_slice_as_bytes(&mix_floats[..quad_samples]),
+                                                ) {
+                                                    pipe_broken = true;
+                                                } else {
+                                                    last_write = Instant::now();
+                                                }
                                             } else {
-                                                last_write = Instant::now();
-                                            }
-                                        } else {
-                                            let samples = n * 2;
-                                            if mix_floats.len() < samples {
-                                                mix_floats.resize(samples * 2, 0.0);
-                                            }
-                                            if is_sys_silent {
-                                                mix_floats[..samples].fill(0.0);
-                                            } else {
-                                                extract_system_samples(
-                                                    p_data,
-                                                    frames,
-                                                    &rl.sys_fmt,
-                                                    sys_vol,
-                                                    &mut mix_floats,
-                                                );
-                                            }
-                                            for i in (0..samples).step_by(2) {
-                                                let (mic_l, mic_r) = dequeue_mic_pair(&mut mic_fifo);
-                                                mix_floats[i] =
-                                                    (mix_floats[i] + mic_l).clamp(-1.0, 1.0);
-                                                mix_floats[i + 1] =
-                                                    (mix_floats[i + 1] + mic_r).clamp(-1.0, 1.0);
-                                            }
-                                            if !write_pipe_all(
-                                                pipe_h,
-                                                f32_slice_as_bytes(&mix_floats[..samples]),
-                                            ) {
-                                                pipe_broken = true;
-                                            } else {
-                                                last_write = Instant::now();
+                                                let samples = n * 2;
+                                                if mix_floats.len() < samples {
+                                                    mix_floats.resize(samples * 2, 0.0);
+                                                }
+                                                for i in 0..n {
+                                                    let (mic_l, mic_r) =
+                                                        dequeue_mic_pair(&mut mic_fifo);
+                                                    mix_floats[i * 2] = (sys_stereo[i * 2] + mic_l)
+                                                        .clamp(-1.0, 1.0);
+                                                    mix_floats[i * 2 + 1] =
+                                                        (sys_stereo[i * 2 + 1] + mic_r)
+                                                            .clamp(-1.0, 1.0);
+                                                }
+                                                if !write_pipe_all(
+                                                    pipe_h,
+                                                    f32_slice_as_bytes(&mix_floats[..samples]),
+                                                ) {
+                                                    pipe_broken = true;
+                                                } else {
+                                                    last_write = Instant::now();
+                                                }
                                             }
                                         }
                                     }
                                     let _ = rl.loop_capture.ReleaseBuffer(frames);
+                                } else {
+                                    break;
                                 }
                                 if pipe_broken {
                                     break;
@@ -995,9 +1053,10 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
         }
 
         // D. Fallback Continuous Clocking (20ms silence + mic if no packet written)
-        if last_write.elapsed() >= Duration::from_millis(20) {
+        let elapsed_since_write = last_write.elapsed();
+        if elapsed_since_write >= Duration::from_millis(20) {
             let synth_frames = (cur_rate as f64 * 0.020) as usize;
-            if shared.separate_tracks {
+            let bytes_slice = if shared.separate_tracks {
                 let quad_samples = synth_frames * 4;
                 if mix_floats.len() < quad_samples {
                     mix_floats.resize(quad_samples * 2, 0.0);
@@ -1009,12 +1068,7 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
                     mix_floats[i * 4 + 2] = mic_l;
                     mix_floats[i * 4 + 3] = mic_r;
                 }
-                if unsafe {
-                    !write_pipe_all(pipe_h, f32_slice_as_bytes(&mix_floats[..quad_samples]))
-                } {
-                    break;
-                }
-                last_write = Instant::now();
+                f32_slice_as_bytes(&mix_floats[..quad_samples])
             } else {
                 let synth_samples = synth_frames * 2;
                 if mix_floats.len() < synth_samples {
@@ -1025,16 +1079,31 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
                     mix_floats[i] = mic_l;
                     mix_floats[i + 1] = mic_r;
                 }
-                if unsafe {
-                    !write_pipe_all(pipe_h, f32_slice_as_bytes(&mix_floats[..synth_samples]))
-                } {
-                    break;
-                }
+                f32_slice_as_bytes(&mix_floats[..synth_samples])
+            };
+            if unsafe { !write_pipe_all(pipe_h, bytes_slice) } {
+                break;
+            }
+            if elapsed_since_write > Duration::from_millis(200) {
                 last_write = Instant::now();
+            } else {
+                last_write += Duration::from_millis(20);
             }
         }
 
-        // E. Device Invalidation Auto-Recovery
+        // E. Device Invalidation & Hot-Plug Auto-Recovery
+        if needs_mic_reset {
+            if let Some(mic) = mic_cap.take() {
+                unsafe {
+                    let _ = mic.client.Stop();
+                }
+            }
+            mic_resampler.reset();
+            mic_fifo.clear();
+            mic_errors = 0;
+            needs_mic_reset = false;
+        }
+
         if needs_reset {
             if let Some(rl) = render_loop.take() {
                 unsafe {
@@ -1047,20 +1116,29 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
                     let _ = mic.client.Stop();
                 }
             }
+            sys_resampler.reset();
+            sys_fifo.clear();
             mic_resampler.reset();
+            mic_fifo.clear();
             thread::sleep(Duration::from_millis(200));
             render_loop = unsafe { try_init_render_and_loop(&enumerator, &shared) };
             if shared.mic_enabled {
-                mic_cap = unsafe {
-                    try_init_mic(
-                        &enumerator,
-                        &shared.mic_device_id,
-                        shared.sample_rate.load(Ordering::Relaxed),
-                    )
-                };
+                mic_cap = unsafe { try_init_mic(&enumerator, &shared.mic_device_id, pipe_rate) };
             }
+            last_dev_retry = Instant::now();
             needs_reset = false;
             consecutive_errors = 0;
+            mic_errors = 0;
+        } else if (render_loop.is_none() || (shared.mic_enabled && mic_cap.is_none()))
+            && last_dev_retry.elapsed() >= Duration::from_millis(750)
+        {
+            if render_loop.is_none() {
+                render_loop = unsafe { try_init_render_and_loop(&enumerator, &shared) };
+            }
+            if shared.mic_enabled && mic_cap.is_none() {
+                mic_cap = unsafe { try_init_mic(&enumerator, &shared.mic_device_id, pipe_rate) };
+            }
+            last_dev_retry = Instant::now();
         }
 
         if !had_packets {
@@ -1078,5 +1156,82 @@ fn loopback_worker(shared: Arc<SharedState>, pipe_raw: isize) {
         unsafe {
             let _ = mic.client.Stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_samples_handles_16bit_multichannel_and_24bit_and_32bit_pcm() {
+        let mut out = [0.0f32; 4];
+
+        // 4-ch 16-bit PCM (FL, FR, FC, LFE) -> preserves stereo separation instead of copying ch0 to both
+        let pcm16: [i16; 4] = [16384, -16384, 0, 0];
+        let fmt16 = AudioFormatInfo {
+            channels: 4,
+            bits_per_sample: 16,
+            is_float: false,
+            sample_rate: 48000,
+        };
+        extract_system_samples(pcm16.as_ptr() as *const u8, 1, &fmt16, 1.0, &mut out);
+        assert!((out[0] - 0.5).abs() < 0.001);
+        assert!((out[1] + 0.5).abs() < 0.001);
+
+        // 2-ch packed 24-bit signed PCM: +0.5 on L, -0.5 on R
+        let pos_half = 4_194_304i32.to_le_bytes();
+        let neg_half = (-4_194_304i32).to_le_bytes();
+        let pcm24 = [
+            pos_half[0],
+            pos_half[1],
+            pos_half[2],
+            neg_half[0],
+            neg_half[1],
+            neg_half[2],
+        ];
+        let fmt24 = AudioFormatInfo {
+            channels: 2,
+            bits_per_sample: 24,
+            is_float: false,
+            sample_rate: 48000,
+        };
+        extract_system_samples(pcm24.as_ptr(), 1, &fmt24, 1.0, &mut out);
+        assert!((out[0] - 0.5).abs() < 0.001);
+        assert!((out[1] + 0.5).abs() < 0.001);
+
+        // 2-ch 32-bit integer PCM
+        let pcm32: [i32; 2] = [1_073_741_824, -1_073_741_824];
+        let fmt32 = AudioFormatInfo {
+            channels: 2,
+            bits_per_sample: 32,
+            is_float: false,
+            sample_rate: 48000,
+        };
+        extract_system_samples(pcm32.as_ptr() as *const u8, 1, &fmt32, 1.0, &mut out);
+        assert!((out[0] - 0.5).abs() < 0.001);
+        assert!((out[1] + 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn parse_wave_format_detects_extensible_pcm_vs_float() {
+        let mut ext = WAVEFORMATEXTENSIBLE::default();
+        ext.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        ext.Format.nChannels = 2;
+        ext.Format.nSamplesPerSec = 48000;
+        ext.Format.wBitsPerSample = 24;
+        ext.Format.cbSize = 22;
+        ext.SubFormat = windows::core::GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+        let info_pcm = unsafe {
+            parse_wave_format(&ext as *const WAVEFORMATEXTENSIBLE as *const WAVEFORMATEX, 48000)
+        };
+        assert!(!info_pcm.is_float);
+
+        ext.Format.wBitsPerSample = 32;
+        ext.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        let info_f32 = unsafe {
+            parse_wave_format(&ext as *const WAVEFORMATEXTENSIBLE as *const WAVEFORMATEX, 48000)
+        };
+        assert!(info_f32.is_float);
     }
 }

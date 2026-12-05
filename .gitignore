@@ -4,8 +4,8 @@
 
 # Compiled binaries and builds
 builds/
-bin/
-obj/
+/bin/
+/obj/
 backups/
 src-rust/target/
 /src/

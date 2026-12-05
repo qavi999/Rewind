@@ -1,2 +1,1 @@
-# Exclude vendored WebView2 wrapper crates from GitHub Linguist stats
-src-rust/vendor/** linguist-vendored
+# Pure Rust Windows codebase — no vendored exclusions required

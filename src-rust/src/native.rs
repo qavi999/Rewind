@@ -1,7 +1,7 @@
 use std::mem::size_of;
 use std::sync::OnceLock;
 
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{s, w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, RECT, WPARAM,
 };
@@ -19,6 +19,7 @@ use windows::Win32::System::JobObjects::{
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows::Win32::System::Threading::{
     CreateMutexW, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS,
 };
@@ -298,6 +299,35 @@ pub fn enumerate_microphones() -> Vec<String> {
         }
     }
     devices
+}
+
+pub fn apply_win32_preferred_app_mode(is_dark: bool) {
+    // uxtheme.dll ordinals 135 (SetPreferredAppMode) and 136 (FlushMenuThemes)
+    // ensure native Win32 context menus (e.g. tray right-click menu) honor Rewind's theme.
+    // PreferredAppMode: ForceDark = 2, ForceLight = 3.
+    type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemesFn = unsafe extern "system" fn();
+    static UXTHEME_FNS: OnceLock<(Option<SetPreferredAppModeFn>, Option<FlushMenuThemesFn>)> =
+        OnceLock::new();
+
+    unsafe {
+        let (set_fn, flush_fn) = *UXTHEME_FNS.get_or_init(|| {
+            let Ok(hmod) = LoadLibraryA(s!("uxtheme.dll")) else {
+                return (None, None);
+            };
+            let set_fn = GetProcAddress(hmod, windows::core::PCSTR(135usize as *const u8))
+                .map(|p| std::mem::transmute::<_, SetPreferredAppModeFn>(p));
+            let flush_fn = GetProcAddress(hmod, windows::core::PCSTR(136usize as *const u8))
+                .map(|p| std::mem::transmute::<_, FlushMenuThemesFn>(p));
+            (set_fn, flush_fn)
+        });
+        if let Some(f) = set_fn {
+            let _ = f(if is_dark { 2 } else { 3 });
+        }
+        if let Some(f) = flush_fn {
+            f();
+        }
+    }
 }
 
 pub fn apply_dwm_attributes(hwnd: isize, is_dark: bool) {
